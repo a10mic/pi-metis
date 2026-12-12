@@ -1,0 +1,120 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import metisExtension from "../src/index.ts";
+import type { ExtensionAPI, RegisteredTool } from "../src/types.ts";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  delete process.env.PI_METIS_DB_PATH;
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () => {
+  it("allows the central LLM to remember, recall, and forget rules", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "metis-tools-"));
+    tempDirs.push(dir);
+    process.env.PI_METIS_DB_PATH = path.join(dir, "metis.sqlite");
+
+    const tools = new Map<string, RegisteredTool<any>>();
+    const handlers = new Map<string, Array<(e: any, c: any) => any>>();
+    const commands = new Map<string, (args: string, ctx: any) => any>();
+    const fakePi: ExtensionAPI = {
+      on(event, handler) {
+        const list = handlers.get(event) ?? [];
+        list.push(handler);
+        handlers.set(event, list);
+      },
+      registerTool(tool) {
+        tools.set(tool.name, tool);
+      },
+      registerCommand(name, cmd) {
+        commands.set(name, cmd.handler);
+      },
+    };
+
+    metisExtension(fakePi);
+
+    expect(tools.has("metis_remember")).toBe(true);
+    expect(tools.has("metis_recall")).toBe(true);
+    expect(tools.has("metis_forget")).toBe(true);
+    expect(tools.has("metis_verify_rule")).toBe(true);
+
+    const rememberRes = await tools.get("metis_remember")!.execute(
+      "call-1",
+      {
+        content: "Always use pnpm instead of npm in this repo",
+        scope_glob: "*",
+        pinned: true,
+      },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    const savedText = rememberRes.content[0].text;
+    expect(savedText).toContain("pinned");
+
+    const idMatch = savedText.match(/\[([a-f0-9]{8})\]/);
+    expect(idMatch).not.toBeNull();
+    const prefix = idMatch![1];
+
+    // Refine rule in-place via replace_id
+    const replaceRes = await tools.get("metis_remember")!.execute(
+      "call-1b",
+      {
+        replace_id: prefix,
+        content: "Always use pnpm (v9+) instead of npm in this repo",
+      },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(replaceRes.content[0].text).toContain("Updated rule");
+    expect(replaceRes.content[0].text).toContain("v9+");
+
+    // Export snapshot via /metis export
+    let notified = "";
+    commands.get("metis")!("export", {
+      cwd: dir,
+      ui: { notify: (m: string) => (notified = m) },
+    });
+    expect(notified).toContain(".MEMORY.md");
+    expect(fs.existsSync(path.join(dir, "metis.MEMORY.md"))).toBe(true);
+
+    const recallRes = await tools.get("metis_recall")!.execute(
+      "call-2",
+      { query: "pnpm" },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(recallRes.content[0].text).toContain("Always use pnpm (v9+)");
+
+    const forgetRes = await tools.get("metis_forget")!.execute(
+      "call-3",
+      { id: prefix },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(forgetRes.content[0].text).toContain(`Archived rule [${prefix}]`);
+
+    const recallAfter = await tools.get("metis_recall")!.execute(
+      "call-4",
+      { query: "pnpm" },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(recallAfter.content[0].text).toContain("No matching rules");
+
+    // Clean shutdown
+    for (const h of handlers.get("session_shutdown") ?? []) {
+      h({}, { cwd: dir });
+    }
+  });
+});
