@@ -1,0 +1,125 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildFtsQuery,
+  getHeadSha,
+  matchGlob,
+  refreshStaleness,
+  selectRulesForTurn,
+} from "../src/injector.ts";
+import { MetisStore } from "../src/store.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempRepo(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "metis-git-"));
+  tempDirs.push(dir);
+  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("injector", () => {
+  it("sanitizes prompts for FTS5 without syntax errors", () => {
+    const q = buildFtsQuery("Fix pi-metis node:sqlite src/index.ts AND NOT OR error");
+    expect(q).toBe('"fix" OR "metis" OR "node" OR "sqlite" OR "src" OR "index" OR "and" OR "not" OR "error"');
+  });
+
+  it("matches globs with negation", () => {
+    expect(matchGlob("src/api/users.ts", "src/api/**,!src/api/legacy/**")).toBe(true);
+    expect(matchGlob("src/api/legacy/old.ts", "src/api/**,!src/api/legacy/**")).toBe(false);
+  });
+
+  it("handles unborn git repos cleanly and detects staleness after commits", () => {
+    const repo = makeTempRepo();
+    expect(getHeadSha(repo)).toBe("none");
+
+    const store = new MetisStore(":memory:");
+    expect(refreshStaleness(store, repo)).toEqual({ checked: 0, markedStale: 0 });
+
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const x = 1;\n");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+    const sha1 = getHeadSha(repo);
+    expect(sha1).not.toBe("none");
+
+    const rule = store.insertRule({
+      content: "Check app.ts exports",
+      scope_glob: "*.ts",
+      git_sha: sha1,
+      watched_files: ["app.ts"],
+    });
+
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const x = 2;\n");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "change app"], { cwd: repo, stdio: "ignore" });
+
+    const res = refreshStaleness(store, repo);
+    expect(res.markedStale).toBe(1);
+    expect(store.getRuleById(rule.id)?.status).toBe("stale");
+    store.close();
+  });
+
+  it("deduplicates injected rules per session and caps at 4 rules", () => {
+    const store = new MetisStore(":memory:");
+    const topics = [
+      "Enable sqlite WAL mode for concurrent reads",
+      "Use parameterized sqlite prepared statements",
+      "Quote hyphenated tokens in sqlite FTS5 queries",
+      "Set sqlite busy timeout to five seconds",
+      "Run sqlite schema migrations on startup",
+      "Vacuum sqlite database after bulk deletes",
+    ];
+    for (let i = 0; i < topics.length; i += 1) {
+      store.insertRule({
+        content: topics[i],
+        scope_glob: "src/**",
+        git_sha: "abc",
+        confidence: 0.7 + i * 0.01,
+      });
+    }
+
+    const injected = new Set<string>();
+    const first = selectRulesForTurn(store, "sqlite query issue", ["src/store.ts"], injected);
+    expect(first.rules).toHaveLength(4);
+    expect(first.formatted).toContain("<learned_rules>");
+
+    // Second turn in same session excludes already-injected rules
+    const second = selectRulesForTurn(store, "sqlite query issue", ["src/store.ts"], injected);
+    expect(second.rules).toHaveLength(2);
+
+    // Compaction clears set so rules can be re-injected
+    injected.clear();
+    const afterCompact = selectRulesForTurn(store, "sqlite query issue", ["src/store.ts"], injected);
+    expect(afterCompact.rules).toHaveLength(4);
+    store.close();
+  });
+
+  it("surfaces matching stale rules for verification and includes policy hint when requested", () => {
+    const store = new MetisStore(":memory:");
+    const staleRule = store.insertRule({
+      content: "Run custom db migrate before tests",
+      scope_glob: "src/**",
+      git_sha: "oldsha",
+    });
+    store.markRulesStale([staleRule.id]);
+
+    const injected = new Set<string>();
+    const res = selectRulesForTurn(store, "fix db", ["src/db.ts"], injected, undefined, true);
+    expect(res.staleRules).toHaveLength(1);
+    expect(res.formatted).toContain("<metis_policy>");
+    expect(res.formatted).toContain("<stale_rules_to_verify>");
+    expect(res.formatted).toContain(staleRule.id.slice(0, 8));
+    store.close();
+  });
+});
