@@ -1,0 +1,25 @@
+{
+  "name": "pi-metis",
+  "version": "0.1.0",
+  "description": "Closed-loop, git-anchored, decay-aware self-improving memory extension for Pi",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "pi": {
+    "extensions": ["./src/index.ts"],
+    "skills": ["./skills"]
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@sinclair/typebox": "^0.34.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
