@@ -196,55 +196,70 @@ export function selectRulesForTurn(
   activeFiles: string[],
   injectedInSession: Set<string>,
   config: MetisConfig = DEFAULT_CONFIG,
-  includePolicyHint = false
+  includePolicyHint = false,
+  globalStore: MetisStore | null = null
 ): SelectionResult {
   const minConf = config.injector.minConfidence;
-  const active = store.listActiveRules(minConf);
-  const ftsQuery = active.length > 0 ? buildFtsQuery(prompt) : null;
-  const ftsMatches = ftsQuery ? store.searchRulesFts(ftsQuery, minConf, 10) : [];
-  const ftsIds = new Set(ftsMatches.map((r) => r.id));
-
-  const scored: Array<{ rule: Rule; score: number }> = [];
-
-  for (const rule of active) {
-    if (injectedInSession.has(rule.id)) continue;
-
-    const isGlobal = rule.scope_glob === "*";
-    const matchesActiveFile =
-      !isGlobal && activeFiles.some((f) => matchGlob(f, rule.scope_glob));
-    const matchesFts = ftsIds.has(rule.id);
-
-    if (
-      !rule.pinned &&
-      !matchesActiveFile &&
-      !matchesFts &&
-      !(isGlobal && activeFiles.length === 0)
-    ) {
-      continue;
+  const projectActive = store.listActiveRules(minConf);
+  const globalActive = globalStore ? globalStore.listActiveRules(minConf) : [];
+  const ftsQuery =
+    projectActive.length > 0 || globalActive.length > 0 ? buildFtsQuery(prompt) : null;
+  const ftsIds = new Set<string>();
+  if (ftsQuery) {
+    for (const r of store.searchRulesFts(ftsQuery, minConf, 10)) ftsIds.add(r.id);
+    if (globalStore) {
+      for (const r of globalStore.searchRulesFts(ftsQuery, minConf, 10)) ftsIds.add(r.id);
     }
-
-    let score = rule.confidence;
-    if (rule.pinned) score += 3.0;
-    if (matchesActiveFile) score += 2.0;
-    else if (isGlobal) score += 0.5;
-    if (matchesFts) score += 1.0;
-
-    scored.push({ rule, score });
   }
+
+  const scored: Array<{ rule: Rule; score: number; isGlobalTier: boolean }> = [];
+
+  const scorePool = (pool: Rule[], isGlobalTier: boolean) => {
+    for (const rule of pool) {
+      if (injectedInSession.has(rule.id)) continue;
+
+      const isGlobalScope = rule.scope_glob === "*";
+      const matchesActiveFile =
+        !isGlobalScope && activeFiles.some((f) => matchGlob(f, rule.scope_glob));
+      const matchesFts = ftsIds.has(rule.id);
+
+      if (
+        !rule.pinned &&
+        !matchesActiveFile &&
+        !matchesFts &&
+        !(isGlobalScope && activeFiles.length === 0)
+      ) {
+        continue;
+      }
+
+      let score = rule.confidence;
+      if (rule.pinned) score += 3.0;
+      if (matchesActiveFile) score += 2.0;
+      else if (isGlobalScope) score += 0.5;
+      if (matchesFts) score += 1.0;
+
+      scored.push({ rule, score, isGlobalTier });
+    }
+  };
+
+  scorePool(projectActive, false);
+  scorePool(globalActive, true);
 
   scored.sort((a, b) => b.score - a.score);
 
-  const selected: Rule[] = [];
+  const selected: Array<{ rule: Rule; isGlobalTier: boolean }> = [];
   const lines: string[] = [];
   let charBudget = "<learned_rules>\n</learned_rules>".length;
 
-  for (const { rule } of scored) {
+  for (const item of scored) {
     if (selected.length >= config.injector.maxInjectedRules) break;
+    const { rule, isGlobalTier } = item;
     const pinTag = rule.pinned ? ", pinned" : "";
-    const line = `- [${rule.id.slice(0, 8)}] (${rule.scope_glob}, conf=${rule.confidence.toFixed(2)}${pinTag}): ${rule.content}`;
+    const tierTag = isGlobalTier ? ", global" : "";
+    const line = `- [${rule.id.slice(0, 8)}] (${rule.scope_glob}, conf=${rule.confidence.toFixed(2)}${pinTag}${tierTag}): ${rule.content}`;
     if (charBudget + line.length + 1 > config.injector.maxInjectedChars) break;
 
-    selected.push(rule);
+    selected.push(item);
     lines.push(line);
     charBudget += line.length + 1;
   }
@@ -265,11 +280,15 @@ export function selectRulesForTurn(
   }
 
   if (selected.length > 0) {
-    const selectedIds = selected.map((r) => r.id);
-    for (const id of selectedIds) {
-      injectedInSession.add(id);
+    const projectSelectedIds = selected.filter((s) => !s.isGlobalTier).map((s) => s.rule.id);
+    const globalSelectedIds = selected.filter((s) => s.isGlobalTier).map((s) => s.rule.id);
+    for (const { rule } of selected) {
+      injectedInSession.add(rule.id);
     }
-    store.incrementInjected(selectedIds);
+    store.incrementInjected(projectSelectedIds);
+    if (globalStore) {
+      globalStore.incrementInjected(globalSelectedIds);
+    }
   }
 
   const blocks: string[] = [];
@@ -289,7 +308,7 @@ export function selectRulesForTurn(
   }
 
   return {
-    rules: selected,
+    rules: selected.map((s) => s.rule),
     staleRules,
     formatted: blocks.length > 0 ? blocks.join("\n\n") : null,
   };
@@ -297,27 +316,34 @@ export function selectRulesForTurn(
 
 /**
  * Active recall helper for the `metis_recall` tool: searches rules via FTS5 or
- * lists matching active/stale rules by scope.
+ * lists matching active/stale rules by scope across project and global stores.
  */
 export function recallRules(
   store: MetisStore,
   query?: string,
   scopePath?: string,
   includeStale = false,
-  limit = 10
+  limit = 10,
+  globalStore: MetisStore | null = null
 ): Rule[] {
   const ftsQuery = query ? buildFtsQuery(query) : null;
-  let candidates: Rule[] = ftsQuery
-    ? store.searchRulesFts(ftsQuery, 0, limit * 2)
-    : store.listActiveRules(0);
-
-  if (includeStale) {
-    const stale = store.listAllRules().filter((r) => r.status === "stale");
-    const seen = new Set(candidates.map((r) => r.id));
+  const collectFrom = (target: MetisStore): Rule[] => {
+    const base = ftsQuery
+      ? target.searchRulesFts(ftsQuery, 0, limit * 2)
+      : target.listActiveRules(0);
+    if (!includeStale) return base;
+    const stale = target.listAllRules().filter((r) => r.status === "stale");
+    const seen = new Set(base.map((r) => r.id));
     for (const r of stale) {
-      if (!seen.has(r.id)) candidates.push(r);
+      if (!seen.has(r.id)) base.push(r);
     }
-  }
+    return base;
+  };
+
+  let candidates: Rule[] = [
+    ...collectFrom(store),
+    ...(globalStore ? collectFrom(globalStore) : []),
+  ];
 
   if (scopePath) {
     candidates = candidates.filter(

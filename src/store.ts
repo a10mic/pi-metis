@@ -128,6 +128,21 @@ export function defaultDbPath(cwd: string): string {
   return path.join(defaultMetisDir(), `${projectHash(root)}.sqlite`);
 }
 
+export function defaultGlobalDbPath(): string {
+  if (process.env.PI_METIS_GLOBAL_DB_PATH) {
+    return process.env.PI_METIS_GLOBAL_DB_PATH;
+  }
+  return path.join(defaultMetisDir(), "global.sqlite");
+}
+
+export function defaultSkillsDir(cwd: string): string {
+  if (process.env.PI_METIS_SKILLS_DIR) {
+    return process.env.PI_METIS_SKILLS_DIR;
+  }
+  const root = resolveRepoRoot(cwd);
+  return path.join(defaultMetisDir(), "skills", projectHash(root));
+}
+
 export function defaultLockPath(cwd: string): string {
   const root = resolveRepoRoot(cwd);
   return path.join(defaultMetisDir(), `${projectHash(root)}.lock`);
