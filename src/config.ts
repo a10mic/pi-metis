@@ -27,7 +27,9 @@ export interface MetisConfig {
     lockTtlMs: number;
     batchLimit: number;
     timeoutMs: number;
+    provider: string | null;
     model: string | null;
+    piBin: string | null;
   };
   classifier: {
     inspectPrefixes: string[];
@@ -75,7 +77,9 @@ export const DEFAULT_CONFIG: MetisConfig = {
     lockTtlMs: 5 * 60 * 1000,
     batchLimit: 10,
     timeoutMs: 60_000,
+    provider: null,
     model: null,
+    piBin: null,
   },
   classifier: {
     inspectPrefixes: [
@@ -232,8 +236,14 @@ export function loadMetisConfig(cwd: string): MetisConfig {
   let config = mergeMetisConfig(DEFAULT_CONFIG, globalCfg);
   config = mergeMetisConfig(config, projectCfg);
 
+  if (process.env.PI_METIS_DISTILL_PROVIDER) {
+    config.distiller.provider = process.env.PI_METIS_DISTILL_PROVIDER;
+  }
   if (process.env.PI_METIS_DISTILL_MODEL) {
     config.distiller.model = process.env.PI_METIS_DISTILL_MODEL;
+  }
+  if (process.env.PI_METIS_PI_BIN) {
+    config.distiller.piBin = process.env.PI_METIS_PI_BIN;
   }
 
   return config;
