@@ -13,6 +13,7 @@ export interface MetisSkill {
   verify_cmd: string | null;
   git_sha: string;
   watched_files: string[];
+  file_hashes: Record<string, string>;
   status: SkillStatus;
   confidence: number;
   body: string;
@@ -57,6 +58,9 @@ function serializeSkill(skill: Omit<MetisSkill, "filePath">): string {
   if (skill.watched_files.length > 0) {
     lines.push(`watched_files: ${JSON.stringify(skill.watched_files)}`);
   }
+  if (Object.keys(skill.file_hashes).length > 0) {
+    lines.push(`file_hashes: ${JSON.stringify(skill.file_hashes)}`);
+  }
   lines.push(`status: ${skill.status}`);
   lines.push(`confidence: ${skill.confidence.toFixed(2)}`);
   lines.push("---", "", skill.body.trim(), "");
@@ -73,6 +77,21 @@ function parseWatchedFiles(raw: string | undefined): string[] {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+  }
+}
+
+function parseFileHashes(raw: string | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
   }
 }
 
@@ -115,6 +134,7 @@ export class SkillStore {
       verify_cmd: meta.verify_cmd || null,
       git_sha: meta.git_sha || "none",
       watched_files: parseWatchedFiles(meta.watched_files),
+      file_hashes: parseFileHashes(meta.file_hashes),
       status,
       confidence: Number.isFinite(parsedConf) ? parsedConf : 0.6,
       body,
@@ -128,6 +148,7 @@ export class SkillStore {
     content: string;
     verify_cmd?: string | null;
     watched_files?: string[];
+    file_hashes?: Record<string, string>;
     git_sha: string;
   }): MetisSkill {
     const slug = sanitizeSlug(input.name);
@@ -147,6 +168,7 @@ export class SkillStore {
       verify_cmd: cleanVerify,
       git_sha: input.git_sha,
       watched_files: input.watched_files ?? [],
+      file_hashes: input.file_hashes ?? {},
       status: "active",
       confidence: 0.6,
       body: cleanBody,
@@ -179,6 +201,7 @@ export class SkillStore {
       verify_cmd: existing.verify_cmd,
       git_sha: gitSha,
       watched_files: existing.watched_files,
+      file_hashes: existing.file_hashes,
       status: "active",
       confidence: existing.confidence,
       body: updatedBody,
@@ -206,7 +229,8 @@ export class SkillStore {
   verifySkill(
     name: string,
     repoRoot: string,
-    headSha?: string
+    headSha?: string,
+    fileHashes?: Record<string, string>
   ): { passed: boolean; output: string; skill: MetisSkill | null } {
     const existing = this.getSkill(name);
     if (!existing) {
@@ -245,6 +269,7 @@ export class SkillStore {
       verify_cmd: existing.verify_cmd,
       git_sha: passed && headSha ? headSha : existing.git_sha,
       watched_files: existing.watched_files,
+      file_hashes: passed && fileHashes ? fileHashes : existing.file_hashes,
       status: passed ? "active" : existing.status,
       confidence: nextConf,
       body: existing.body,

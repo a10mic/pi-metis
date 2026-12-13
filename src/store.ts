@@ -22,6 +22,7 @@ export interface Rule {
   trigger_cmd: string | null;
   git_sha: string;
   watched_files: string[];
+  file_hashes: Record<string, string>;
   pinned: boolean;
   confidence: number;
   times_injected: number;
@@ -52,6 +53,7 @@ export interface InsertRuleInput {
   trigger_cmd?: string | null;
   git_sha: string;
   watched_files?: string[];
+  file_hashes?: Record<string, string>;
   pinned?: boolean;
   confidence?: number;
 }
@@ -79,6 +81,7 @@ interface RawRuleRow {
   trigger_cmd: string | null;
   git_sha: string;
   watched_files: string;
+  file_hashes: string | null;
   pinned: number;
   confidence: number;
   times_injected: number;
@@ -179,11 +182,27 @@ function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
   return union === 0 ? 0 : intersection / union;
 }
 
+function parseJsonRecord(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function toRule(row: RawRuleRow): Rule {
   return {
     ...row,
     pinned: Boolean(row.pinned),
     watched_files: parseJsonArray(row.watched_files),
+    file_hashes: parseJsonRecord(row.file_hashes),
   };
 }
 
@@ -221,6 +240,7 @@ export class MetisStore {
         trigger_cmd     TEXT,
         git_sha         TEXT NOT NULL,
         watched_files   TEXT NOT NULL,
+        file_hashes     TEXT DEFAULT '{}',
         pinned          INTEGER DEFAULT 0,
         confidence      REAL DEFAULT 0.6,
         times_injected  INTEGER DEFAULT 0,
@@ -276,6 +296,7 @@ export class MetisStore {
     `);
 
     this.ensureColumn("rules", "pinned", "INTEGER DEFAULT 0");
+    this.ensureColumn("rules", "file_hashes", "TEXT DEFAULT '{}'");
     this.ensureColumn("rules", "superseded_by", "TEXT");
     this.ensureColumn("rules", "archive_reason", "TEXT");
     this.ensureColumn("episodes", "kind", "TEXT DEFAULT 'causal'");
@@ -294,6 +315,7 @@ export class MetisStore {
       .slice(0, this.config.store.maxRuleChars);
     const scopeGlob = input.scope_glob.trim() || "*";
     const watchedFiles = JSON.stringify(input.watched_files ?? []);
+    const fileHashes = JSON.stringify(input.file_hashes ?? {});
 
     const existing = this.db
       .prepare(
@@ -308,9 +330,9 @@ export class MetisStore {
       const pinnedVal = input.pinned !== undefined ? (input.pinned ? 1 : 0) : existing.pinned;
       this.db
         .prepare(
-          `UPDATE rules SET git_sha = ?, watched_files = ?, pinned = ?, confidence = ?, status = 'active', last_used_at = ? WHERE id = ?`
+          `UPDATE rules SET git_sha = ?, watched_files = ?, file_hashes = ?, pinned = ?, confidence = ?, status = 'active', last_used_at = ? WHERE id = ?`
         )
-        .run(input.git_sha, watchedFiles, pinnedVal, bumped, now, existing.id);
+        .run(input.git_sha, watchedFiles, fileHashes, pinnedVal, bumped, now, existing.id);
       return this.getRuleById(existing.id)!;
     }
 
@@ -327,9 +349,18 @@ export class MetisStore {
         const pinnedVal = input.pinned ? 1 : candidate.pinned;
         this.db
           .prepare(
-            `UPDATE rules SET content = ?, git_sha = ?, watched_files = ?, pinned = ?, confidence = ?, last_used_at = ? WHERE id = ?`
+            `UPDATE rules SET content = ?, git_sha = ?, watched_files = ?, file_hashes = ?, pinned = ?, confidence = ?, last_used_at = ? WHERE id = ?`
           )
-          .run(cleanContent, input.git_sha, watchedFiles, pinnedVal, bumped, now, candidate.id);
+          .run(
+            cleanContent,
+            input.git_sha,
+            watchedFiles,
+            fileHashes,
+            pinnedVal,
+            bumped,
+            now,
+            candidate.id
+          );
         return this.getRuleById(candidate.id)!;
       }
     }
@@ -340,8 +371,8 @@ export class MetisStore {
 
     this.db
       .prepare(
-        `INSERT INTO rules (id, content, scope_glob, trigger_cmd, git_sha, watched_files, pinned, confidence, status, last_used_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+        `INSERT INTO rules (id, content, scope_glob, trigger_cmd, git_sha, watched_files, file_hashes, pinned, confidence, status, last_used_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
       )
       .run(
         id,
@@ -350,6 +381,7 @@ export class MetisStore {
         input.trigger_cmd ?? null,
         input.git_sha,
         watchedFiles,
+        fileHashes,
         pinnedVal,
         confidence,
         now,
@@ -499,17 +531,19 @@ export class MetisStore {
     gitSha: string,
     stillValid: boolean,
     now = Date.now(),
-    reason?: string
+    reason?: string,
+    fileHashes?: Record<string, string>
   ): Rule | null {
     const existing = this.getRuleById(id);
     if (!existing) return null;
 
     if (stillValid) {
+      const nextHashes = fileHashes ? JSON.stringify(fileHashes) : JSON.stringify(existing.file_hashes);
       this.db
         .prepare(
-          `UPDATE rules SET git_sha = ?, status = 'active', confidence = ?, last_used_at = ? WHERE id = ?`
+          `UPDATE rules SET git_sha = ?, file_hashes = ?, status = 'active', confidence = ?, last_used_at = ? WHERE id = ?`
         )
-        .run(gitSha, clampConfidence(Math.max(existing.confidence, 0.6)), now, id);
+        .run(gitSha, nextHashes, clampConfidence(Math.max(existing.confidence, 0.6)), now, id);
     } else {
       const archiveReason = reason
         ? scanAndRedact(reason).sanitized.trim().slice(0, 200)
