@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { DEFAULT_CONFIG, type MetisConfig } from "./config.ts";
+import type { SkillStore } from "./skills.ts";
 import type { MetisStore, Rule } from "./store.ts";
 
 export const MAX_INJECTED_RULES = DEFAULT_CONFIG.injector.maxInjectedRules;
@@ -59,36 +60,40 @@ function getChangedFilesSince(repoRoot: string, fromSha: string): Set<string> {
 export function refreshStaleness(
   store: MetisStore,
   repoRoot: string,
-  config: MetisConfig = DEFAULT_CONFIG
-): { checked: number; markedStale: number } {
+  config: MetisConfig = DEFAULT_CONFIG,
+  skillStore?: SkillStore
+): { checked: number; markedStale: number; skillsMarkedStale: number } {
   const headSha = getHeadSha(repoRoot);
   if (headSha === "none") {
-    return { checked: 0, markedStale: 0 };
+    return { checked: 0, markedStale: 0, skillsMarkedStale: 0 };
   }
 
   const activeRules = store.listActiveRules(0);
-  if (activeRules.length === 0) {
-    return { checked: 0, markedStale: 0 };
+  const activeSkills = skillStore
+    ? skillStore.listSkills().filter((s) => s.status === "active")
+    : [];
+
+  if (activeRules.length === 0 && activeSkills.length === 0) {
+    return { checked: 0, markedStale: 0, skillsMarkedStale: 0 };
   }
 
   const lockfiles = new Set(config.injector.lockfiles);
   const dirtyFiles = getDirtyFiles(repoRoot);
   const diffCache = new Map<string, Set<string>>();
-  const staleIds: string[] = [];
 
+  const getCombinedChanges = (sha: string): Set<string> => {
+    let changed = diffCache.get(sha);
+    if (!changed) {
+      changed = sha === headSha ? new Set<string>() : getChangedFilesSince(repoRoot, sha);
+      diffCache.set(sha, changed);
+    }
+    return new Set([...changed, ...dirtyFiles]);
+  };
+
+  const staleIds: string[] = [];
   for (const rule of activeRules) {
     if (!rule.git_sha || rule.git_sha === "none") continue;
-
-    let changed = diffCache.get(rule.git_sha);
-    if (!changed) {
-      changed =
-        rule.git_sha === headSha
-          ? new Set<string>()
-          : getChangedFilesSince(repoRoot, rule.git_sha);
-      diffCache.set(rule.git_sha, changed);
-    }
-
-    const combined = new Set([...changed, ...dirtyFiles]);
+    const combined = getCombinedChanges(rule.git_sha);
     if (combined.size === 0) continue;
 
     const lockfileChanged = Array.from(combined).some((f) =>
@@ -101,8 +106,25 @@ export function refreshStaleness(
     }
   }
 
+  const staleSkillNames: string[] = [];
+  for (const skill of activeSkills) {
+    if (!skill.git_sha || skill.git_sha === "none") continue;
+    const combined = getCombinedChanges(skill.git_sha);
+    if (combined.size === 0) continue;
+
+    const lockfileChanged = Array.from(combined).some((f) =>
+      lockfiles.has(f.split("/").pop() ?? f)
+    );
+    const watchedChanged = skill.watched_files.some((wf) => combined.has(wf));
+
+    if (lockfileChanged || watchedChanged) {
+      staleSkillNames.push(skill.name);
+    }
+  }
+
   const markedStale = store.markRulesStale(staleIds);
-  return { checked: activeRules.length, markedStale };
+  const skillsMarkedStale = skillStore ? skillStore.markSkillsStale(staleSkillNames) : 0;
+  return { checked: activeRules.length, markedStale, skillsMarkedStale };
 }
 
 function globToRegex(glob: string): RegExp {
