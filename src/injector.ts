@@ -22,7 +22,7 @@ export function getHeadSha(repoRoot: string): string {
 function getDirtyFiles(repoRoot: string): Set<string> {
   const dirty = new Set<string>();
   try {
-    const out = execFileSync("git", ["status", "--porcelain"], {
+    const out = execFileSync("git", ["status", "--porcelain", "-u"], {
       cwd: repoRoot,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],

@@ -342,6 +342,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
     description?: string;
     content?: string;
     verify_cmd?: string;
+    watched_files?: string[];
     old_text?: string;
     new_text?: string;
   }>({
@@ -362,6 +363,9 @@ export default function metisExtension(pi: ExtensionAPI): void {
       description: Type.Optional(Type.String({ description: "Short description (for 'create')" })),
       content: Type.Optional(Type.String({ description: "Markdown procedure steps/pitfalls (for 'create')" })),
       verify_cmd: Type.Optional(Type.String({ description: "Optional shell command to verify the skill" })),
+      watched_files: Type.Optional(
+        Type.Array(Type.String(), { description: "Relative file paths tied to this skill (for 'create')" })
+      ),
       old_text: Type.Optional(Type.String({ description: "Target text to replace (for 'patch')" })),
       new_text: Type.Optional(Type.String({ description: "Replacement or appended text (for 'patch')" })),
     }),
@@ -407,6 +411,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
           description: params.description ?? "",
           content: params.content ?? "",
           verify_cmd: params.verify_cmd ?? null,
+          watched_files: params.watched_files ?? [],
           git_sha: getHeadSha(repoRoot),
         });
         return {
@@ -555,7 +560,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
         const res = s.pruneRules(cfg.store.unusedDecayDays);
         updateStatusline(ctx);
         ctx.ui?.notify?.(
-          `Pruned: ${res.archivedStale} stale archived, ${res.decayed} unused rules decayed.`,
+          `Pruned: ${res.decayed} unused rules decayed.`,
           "info"
         );
         return;

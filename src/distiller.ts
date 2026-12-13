@@ -22,6 +22,7 @@ export type DistillationAction =
       description: string;
       content: string;
       verify_cmd?: string | null;
+      watched_files?: string[];
     }
   | {
       type: "noop";
@@ -179,6 +180,9 @@ export function parseDistillationOutput(rawOutput: string): DistillationAction[]
             : item.name.trim(),
         content: item.content.trim(),
         verify_cmd: typeof item.verify_cmd === "string" ? item.verify_cmd : null,
+        watched_files: Array.isArray(item.watched_files)
+          ? item.watched_files.filter((x: unknown): x is string => typeof x === "string")
+          : [],
       });
     } else if (
       item.type === "create_rule" &&
@@ -226,11 +230,16 @@ export function applyDistillationActions(
       if (existing) {
         skillStore.patchSkill(action.name, "", action.content, gitSha);
       } else {
+        const watched =
+          action.watched_files && action.watched_files.length > 0
+            ? action.watched_files
+            : fallbackWatchedFiles;
         skillStore.createSkill({
           name: action.name,
           description: action.description,
           content: action.content,
           verify_cmd: action.verify_cmd ?? null,
+          watched_files: watched,
           git_sha: gitSha,
         });
       }

@@ -526,7 +526,7 @@ export class MetisStore {
       .run(key, value);
   }
 
-  maybeAutoPrune(now = Date.now()): { archivedStale: number; decayed: number } | null {
+  maybeAutoPrune(now = Date.now()): { decayed: number } | null {
     const last = Number(this.getMeta("last_prune_at") ?? "0");
     if (now - last < 24 * 60 * 60 * 1000) {
       return null;
@@ -536,14 +536,10 @@ export class MetisStore {
     return res;
   }
 
-  pruneRules(unusedDays = 30, now = Date.now()): { archivedStale: number; decayed: number } {
-    const staleRes = this.db
-      .prepare(`UPDATE rules SET status = 'archived' WHERE status = 'stale'`)
-      .run();
-
+  pruneRules(unusedDays = 30, now = Date.now()): { decayed: number } {
     const cutoffMs = now - unusedDays * 24 * 60 * 60 * 1000;
     const unusedRows = this.db
-      .prepare(`SELECT id FROM rules WHERE status = 'active' AND last_used_at < ?`)
+      .prepare(`SELECT id FROM rules WHERE status IN ('active', 'stale') AND last_used_at < ?`)
       .all(cutoffMs) as Array<{ id: string }>;
 
     for (const row of unusedRows) {
@@ -551,7 +547,6 @@ export class MetisStore {
     }
 
     return {
-      archivedStale: Number(staleRes.changes),
       decayed: unusedRows.length,
     };
   }
