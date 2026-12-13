@@ -640,7 +640,7 @@ export class MetisStore {
       .run(key, value);
   }
 
-  maybeAutoPrune(now = Date.now()): { decayed: number } | null {
+  maybeAutoPrune(now = Date.now()): { decayed: number; purgedEpisodes: number; purgedRules: number } | null {
     const last = Number(this.getMeta("last_prune_at") ?? "0");
     if (now - last < 24 * 60 * 60 * 1000) {
       return null;
@@ -650,7 +650,11 @@ export class MetisStore {
     return res;
   }
 
-  pruneRules(unusedDays = 30, now = Date.now()): { decayed: number } {
+  pruneRules(
+    unusedDays = 30,
+    now = Date.now(),
+    retentionDays = 90
+  ): { decayed: number; purgedEpisodes: number; purgedRules: number } {
     const cutoffMs = now - unusedDays * 24 * 60 * 60 * 1000;
     const unusedRows = this.db
       .prepare(`SELECT id FROM rules WHERE status IN ('active', 'stale') AND last_used_at < ?`)
@@ -660,8 +664,20 @@ export class MetisStore {
       this.adjustConfidence(row.id, -0.1, 0, 0, now);
     }
 
+    const retentionCutoffMs = now - retentionDays * 24 * 60 * 60 * 1000;
+    const epRes = this.db
+      .prepare(`DELETE FROM episodes WHERE distilled = 1 AND created_at < ?`)
+      .run(retentionCutoffMs);
+    const ruleRes = this.db
+      .prepare(`DELETE FROM rules WHERE status = 'archived' AND last_used_at < ?`)
+      .run(retentionCutoffMs);
+
+    this.db.exec("PRAGMA optimize;");
+
     return {
       decayed: unusedRows.length,
+      purgedEpisodes: Number(epRes.changes),
+      purgedRules: Number(ruleRes.changes),
     };
   }
 

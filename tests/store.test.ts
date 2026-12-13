@@ -99,6 +99,22 @@ describe("MetisStore", () => {
 
     store.reanchorRule(orig.id, "sha2", false, Date.now(), "no longer needed");
     expect(store.getRuleById(orig.id)?.archive_reason).toBe("no longer needed");
+
+    // Old distilled episodes and archived rules are purged after 90 days
+    const oldTime = 1_000_000;
+    const oldEp = store.insertEpisode(
+      {
+        session_id: "s-old",
+        fail_cmd: "test",
+        fail_excerpt: "err",
+        edited_files: [],
+        pass_cmd: "test",
+      },
+      oldTime
+    );
+    store.markEpisodesDistilled([oldEp.id]);
+    const pruneRes = store.pruneRules(30, oldTime + 91 * 24 * 60 * 60 * 1000, 90);
+    expect(pruneRes.purgedEpisodes).toBe(1);
     store.close();
   });
 });
