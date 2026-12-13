@@ -5,6 +5,7 @@ import { loadMetisConfig, type MetisConfig } from "./config.ts";
 import { maybeSpawnDistiller } from "./distiller.ts";
 import { getHeadSha, recallRules, refreshStaleness, selectRulesForTurn } from "./injector.ts";
 import { Observer } from "./observer.ts";
+import { searchSessionAnchors } from "./session-search.ts";
 import { SkillStore } from "./skills.ts";
 import {
   defaultDbPath,
@@ -455,6 +456,43 @@ export default function metisExtension(pi: ExtensionAPI): void {
           },
         ],
       };
+    },
+  });
+
+  pi.registerTool<{
+    query: string;
+    current_project_only?: boolean;
+    limit?: number;
+  }>({
+    name: "metis_session_search",
+    label: "Search Past Sessions",
+    description:
+      "Search past Pi session JSONL transcripts on demand (zero-DB anchor search) for decisions or details not stored as rules.",
+    parameters: Type.Object({
+      query: Type.String({ description: "Keywords or phrase to search in past sessions" }),
+      current_project_only: Type.Optional(
+        Type.Boolean({ description: "Limit to sessions for the current repo (default true)" })
+      ),
+      limit: Type.Optional(
+        Type.Number({ description: "Max matching anchors to return (default 10)" })
+      ),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+      const anchors = searchSessionAnchors({
+        query: params.query,
+        cwd: params.current_project_only === false ? undefined : repoRoot,
+        limit: params.limit ?? 10,
+      });
+      if (anchors.length === 0) {
+        return { content: [{ type: "text", text: "No matching past session entries found." }] };
+      }
+      const text = anchors
+        .map(
+          (a) =>
+            `- [${a.sessionId.slice(0, 8)}] (${a.role}, ${a.path}:${a.line}): ${a.snippet}`
+        )
+        .join("\n");
+      return { content: [{ type: "text", text }] };
     },
   });
 
