@@ -16,6 +16,7 @@ import { SkillStore } from "./skills.ts";
 import {
   defaultDbPath,
   defaultGlobalDbPath,
+  defaultGlobalSkillsDir,
   defaultLockPath,
   defaultSkillsDir,
   MetisStore,
@@ -37,6 +38,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
   let store: MetisStore | null = null;
   let globalStore: MetisStore | null = null;
   let skillStore: SkillStore | null = null;
+  let globalSkillStore: SkillStore | null = null;
   let observer: Observer | null = null;
   let config: MetisConfig | null = null;
   let repoRoot = process.cwd();
@@ -49,6 +51,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
     store: MetisStore;
     globalStore: MetisStore;
     skillStore: SkillStore;
+    globalSkillStore: SkillStore;
     observer: Observer;
     config: MetisConfig;
   } {
@@ -66,13 +69,16 @@ export default function metisExtension(pi: ExtensionAPI): void {
     if (!skillStore) {
       skillStore = new SkillStore(defaultSkillsDir(cwd));
     }
+    if (!globalSkillStore) {
+      globalSkillStore = new SkillStore(defaultGlobalSkillsDir());
+    }
     if (!observer) {
       observer = new Observer(store, ctx.sessionId || randomUUID(), repoRoot, config);
     }
     if (ctx.model) {
       lastModel = ctx.model;
     }
-    return { store, globalStore, skillStore, observer, config };
+    return { store, globalStore, skillStore, globalSkillStore, observer, config };
   }
 
   function updateStatusline(ctx: ExtensionContext): void {
@@ -95,8 +101,14 @@ export default function metisExtension(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (event, ctx) => {
     if (paused) return;
     try {
-      const { store: s, globalStore: gs, skillStore: sk, observer: obs, config: cfg } =
-        ensureInitialized(ctx);
+      const {
+        store: s,
+        globalStore: gs,
+        skillStore: sk,
+        globalSkillStore: gsk,
+        observer: obs,
+        config: cfg,
+      } = ensureInitialized(ctx);
       const prompt = event.prompt ?? "";
       const includePolicy = !policyInjected;
       const { rules, formatted } = selectRulesForTurn(
@@ -112,12 +124,15 @@ export default function metisExtension(pi: ExtensionAPI): void {
       let fullContent = formatted ?? "";
       if (includePolicy) {
         policyInjected = true;
-        const skills = sk.listSkills().slice(0, 8);
-        if (skills.length > 0) {
-          const skillList = skills
+        const combinedSkills = [
+          ...sk.listSkills().map((item) => ({ item, isGlobal: false })),
+          ...gsk.listSkills().map((item) => ({ item, isGlobal: true })),
+        ].slice(0, 8);
+        if (combinedSkills.length > 0) {
+          const skillList = combinedSkills
             .map(
-              (item) =>
-                `- ${item.name}${item.status === "stale" ? " [stale: run verify]" : ""}: ${item.description}`
+              ({ item, isGlobal }) =>
+                `- ${item.name}${isGlobal ? " [global]" : ""}${item.status === "stale" ? " [stale: run verify]" : ""}: ${item.description}`
             )
             .join("\n");
           const skillBlock = `<metis_skills>\nUse metis_skill_manage(action="read", name="...") to load a procedure:\n${skillList}\n</metis_skills>`;
@@ -376,13 +391,14 @@ export default function metisExtension(pi: ExtensionAPI): void {
     content?: string;
     verify_cmd?: string;
     watched_files?: string[];
+    tier?: "project" | "global";
     old_text?: string;
     new_text?: string;
   }>({
     name: "metis_skill_manage",
     label: "Manage Metis Skills",
     description:
-      "Create, patch, read, list, verify (with verify_cmd), or delete reusable procedural SKILL.md workflows stored under ~/.pi/metis/skills/.",
+      "Create, patch, read, list, verify (with verify_cmd), or delete reusable procedural SKILL.md workflows stored under ~/.pi/metis/skills/ (project or global).",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("create"),
@@ -399,21 +415,28 @@ export default function metisExtension(pi: ExtensionAPI): void {
       watched_files: Type.Optional(
         Type.Array(Type.String(), { description: "Relative file paths tied to this skill (for 'create')" })
       ),
+      tier: Type.Optional(
+        Type.Union([Type.Literal("project"), Type.Literal("global")], {
+          description: "Store in 'project' (default) or 'global' (cross-project workflows)",
+        })
+      ),
       old_text: Type.Optional(Type.String({ description: "Target text to replace (for 'patch')" })),
       new_text: Type.Optional(Type.String({ description: "Replacement or appended text (for 'patch')" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { skillStore: sk } = ensureInitialized(ctx);
+      const { skillStore: sk, globalSkillStore: gsk } = ensureInitialized(ctx);
 
       if (params.action === "list") {
-        const list = sk.listSkills();
+        const projectList = sk.listSkills().map((item) => ({ item, isGlobal: false }));
+        const globalList = gsk.listSkills().map((item) => ({ item, isGlobal: true }));
+        const list = [...projectList, ...globalList];
         if (list.length === 0) {
           return { content: [{ type: "text", text: "No Metis skills stored yet." }] };
         }
         const text = list
           .map(
-            (item) =>
-              `- ${item.name} (conf=${item.confidence.toFixed(2)}${item.verify_cmd ? `, verify="${item.verify_cmd}"` : ""}): ${item.description}`
+            ({ item, isGlobal }) =>
+              `- ${item.name} (${isGlobal ? "global, " : ""}conf=${item.confidence.toFixed(2)}${item.verify_cmd ? `, verify="${item.verify_cmd}"` : ""}): ${item.description}`
           )
           .join("\n");
         return { content: [{ type: "text", text }] };
@@ -423,8 +446,19 @@ export default function metisExtension(pi: ExtensionAPI): void {
         return { content: [{ type: "text", text: "Skill 'name' is required for this action." }] };
       }
 
+      const targetStore =
+        params.tier === "global"
+          ? gsk
+          : params.tier === "project"
+            ? sk
+            : sk.getSkill(params.name)
+              ? sk
+              : gsk.getSkill(params.name)
+                ? gsk
+                : sk;
+
       if (params.action === "read") {
-        const skill = sk.getSkill(params.name);
+        const skill = targetStore.getSkill(params.name);
         if (!skill) {
           return { content: [{ type: "text", text: `Skill not found: ${params.name}` }] };
         }
@@ -439,32 +473,34 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (params.action === "create") {
-        const watched = params.watched_files ?? [];
-        const created = sk.createSkill({
+        const isGlobal = params.tier === "global";
+        const watched = isGlobal ? [] : (params.watched_files ?? []);
+        const created = (isGlobal ? gsk : sk).createSkill({
           name: params.name,
           description: params.description ?? "",
           content: params.content ?? "",
           verify_cmd: params.verify_cmd ?? null,
           watched_files: watched,
-          file_hashes: hashWatchedFiles(repoRoot, watched),
-          git_sha: getHeadSha(repoRoot),
+          file_hashes: isGlobal ? {} : hashWatchedFiles(repoRoot, watched),
+          git_sha: isGlobal ? "none" : getHeadSha(repoRoot),
         });
         return {
           content: [
             {
               type: "text",
-              text: `Created skill '${created.name}' at ${created.filePath}`,
+              text: `Created ${isGlobal ? "global " : ""}skill '${created.name}' at ${created.filePath}`,
             },
           ],
         };
       }
 
       if (params.action === "patch") {
-        const patched = sk.patchSkill(
+        const isGlobal = targetStore === gsk;
+        const patched = targetStore.patchSkill(
           params.name,
           params.old_text ?? "",
           params.new_text ?? "",
-          getHeadSha(repoRoot)
+          isGlobal ? "none" : getHeadSha(repoRoot)
         );
         if (!patched) {
           return { content: [{ type: "text", text: `Skill not found: ${params.name}` }] };
@@ -473,11 +509,18 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (params.action === "verify") {
-        const existingSkill = sk.getSkill(params.name);
-        const hashes = existingSkill
-          ? hashWatchedFiles(repoRoot, existingSkill.watched_files)
-          : undefined;
-        const res = sk.verifySkill(params.name, repoRoot, getHeadSha(repoRoot), hashes);
+        const isGlobal = targetStore === gsk;
+        const existingSkill = targetStore.getSkill(params.name);
+        const hashes =
+          existingSkill && !isGlobal
+            ? hashWatchedFiles(repoRoot, existingSkill.watched_files)
+            : undefined;
+        const res = targetStore.verifySkill(
+          params.name,
+          repoRoot,
+          isGlobal ? "none" : getHeadSha(repoRoot),
+          hashes
+        );
         if (!res.skill) {
           return { content: [{ type: "text", text: res.output }] };
         }
@@ -491,7 +534,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
         };
       }
 
-      const deleted = sk.deleteSkill(params.name);
+      const deleted = targetStore.deleteSkill(params.name);
       return {
         content: [
           {
@@ -586,7 +629,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
       const rawArgs = (args || "status").trim();
       const [subRaw, ...rest] = rawArgs.split(/\s+/);
       const sub = subRaw.toLowerCase();
-      const { store: s, skillStore: sk, config: cfg } = ensureInitialized(ctx);
+      const { store: s, skillStore: sk, globalSkillStore: gsk, config: cfg } =
+        ensureInitialized(ctx);
 
       if (sub === "pause") {
         paused = true;
@@ -720,14 +764,17 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (sub === "skills") {
-        const list = sk.listSkills();
+        const list = [
+          ...sk.listSkills().map((item) => ({ item, isGlobal: false })),
+          ...gsk.listSkills().map((item) => ({ item, isGlobal: true })),
+        ];
         const msg =
           list.length === 0
             ? "No Metis skills stored yet."
             : list
                 .map(
-                  (item) =>
-                    `• ${item.name} (conf=${item.confidence.toFixed(2)}): ${item.description}`
+                  ({ item, isGlobal }) =>
+                    `• ${item.name} (${isGlobal ? "global, " : ""}conf=${item.confidence.toFixed(2)}): ${item.description}`
                 )
                 .join("\n");
         ctx.ui?.notify?.(msg, "info");
@@ -735,7 +782,9 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (sub === "apply-skill" && rest[0]) {
-        const dest = sk.exportSkillToProject(rest[0], repoRoot);
+        const dest =
+          sk.exportSkillToProject(rest[0], repoRoot) ??
+          gsk.exportSkillToProject(rest[0], repoRoot);
         ctx.ui?.notify?.(
           dest ? `Exported skill to ${dest}` : `Skill not found: ${rest[0]}`,
           "info"

@@ -150,6 +150,13 @@ export function defaultSkillsDir(cwd: string): string {
   return path.join(defaultMetisDir(), "skills", projectHash(root));
 }
 
+export function defaultGlobalSkillsDir(): string {
+  if (process.env.PI_METIS_GLOBAL_SKILLS_DIR) {
+    return process.env.PI_METIS_GLOBAL_SKILLS_DIR;
+  }
+  return path.join(defaultMetisDir(), "skills", "global");
+}
+
 export function defaultLockPath(cwd: string): string {
   const root = resolveRepoRoot(cwd);
   return path.join(defaultMetisDir(), `${projectHash(root)}.lock`);

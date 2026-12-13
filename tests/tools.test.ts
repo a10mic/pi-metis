@@ -12,6 +12,7 @@ afterEach(() => {
   delete process.env.PI_METIS_DB_PATH;
   delete process.env.PI_METIS_GLOBAL_DB_PATH;
   delete process.env.PI_METIS_SKILLS_DIR;
+  delete process.env.PI_METIS_GLOBAL_SKILLS_DIR;
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -25,6 +26,7 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
     process.env.PI_METIS_DB_PATH = path.join(dir, "metis.sqlite");
     process.env.PI_METIS_GLOBAL_DB_PATH = path.join(dir, "global.sqlite");
     process.env.PI_METIS_SKILLS_DIR = path.join(dir, "skills");
+    process.env.PI_METIS_GLOBAL_SKILLS_DIR = path.join(dir, "global-skills");
 
     const tools = new Map<string, RegisteredTool<any>>();
     const handlers = new Map<string, Array<(e: any, c: any) => any>>();
@@ -181,6 +183,32 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
       { cwd: dir }
     );
     expect(skillCreate.content[0].text).toContain("Created skill 'lint-check'");
+
+    // Global skill creation & listing
+    const globalSkillCreate = await tools.get("metis_skill_manage")!.execute(
+      "call-8",
+      {
+        action: "create",
+        tier: "global",
+        name: "git-rebase",
+        description: "Safe interactive rebase workflow",
+        content: "1. Create backup branch\n2. Rebase",
+      },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(globalSkillCreate.content[0].text).toContain("Created global skill 'git-rebase'");
+
+    const listSkillsRes = await tools.get("metis_skill_manage")!.execute(
+      "call-9",
+      { action: "list" },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(listSkillsRes.content[0].text).toContain("lint-check");
+    expect(listSkillsRes.content[0].text).toContain("git-rebase (global");
 
     // Clean shutdown
     for (const h of handlers.get("session_shutdown") ?? []) {
