@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { loadMetisConfig, type MetisConfig } from "./config.ts";
 import { maybeSpawnDistiller } from "./distiller.ts";
-import { getHeadSha, recallRules, refreshStaleness, selectRulesForTurn } from "./injector.ts";
+import {
+  getHeadSha,
+  hashWatchedFiles,
+  recallRules,
+  refreshStaleness,
+  selectRulesForTurn,
+} from "./injector.ts";
 import { Observer } from "./observer.ts";
 import { searchSessionAnchors } from "./session-search.ts";
 import { SkillStore } from "./skills.ts";
@@ -253,11 +259,13 @@ export default function metisExtension(pi: ExtensionAPI): void {
           ],
         };
       }
+      const watched = isGlobal ? [] : (params.watched_files ?? []);
       const rule = target.insertRule({
         content: params.content,
         scope_glob: params.scope_glob ?? "*",
         git_sha: headSha,
-        watched_files: isGlobal ? [] : (params.watched_files ?? []),
+        watched_files: watched,
+        file_hashes: isGlobal ? {} : hashWatchedFiles(repoRoot, watched),
         pinned: Boolean(params.pinned),
         confidence: params.pinned ? 0.85 : undefined,
       });
@@ -413,12 +421,14 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (params.action === "create") {
+        const watched = params.watched_files ?? [];
         const created = sk.createSkill({
           name: params.name,
           description: params.description ?? "",
           content: params.content ?? "",
           verify_cmd: params.verify_cmd ?? null,
-          watched_files: params.watched_files ?? [],
+          watched_files: watched,
+          file_hashes: hashWatchedFiles(repoRoot, watched),
           git_sha: getHeadSha(repoRoot),
         });
         return {
@@ -445,7 +455,11 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (params.action === "verify") {
-        const res = sk.verifySkill(params.name, repoRoot, getHeadSha(repoRoot));
+        const existingSkill = sk.getSkill(params.name);
+        const hashes = existingSkill
+          ? hashWatchedFiles(repoRoot, existingSkill.watched_files)
+          : undefined;
+        const res = sk.verifySkill(params.name, repoRoot, getHeadSha(repoRoot), hashes);
         if (!res.skill) {
           return { content: [{ type: "text", text: res.output }] };
         }
@@ -527,7 +541,14 @@ export default function metisExtension(pi: ExtensionAPI): void {
         };
       }
       const headSha = getHeadSha(repoRoot);
-      const updated = s.reanchorRule(match.id, headSha, params.still_valid);
+      const updated = s.reanchorRule(
+        match.id,
+        headSha,
+        params.still_valid,
+        Date.now(),
+        undefined,
+        params.still_valid ? hashWatchedFiles(repoRoot, match.watched_files) : undefined
+      );
       updateStatusline(ctx);
       return {
         content: [

@@ -208,7 +208,8 @@ export function applyDistillationActions(
   actions: DistillationAction[],
   gitSha: string,
   fallbackWatchedFiles: string[] = [],
-  skillStore?: SkillStore
+  skillStore?: SkillStore,
+  hashFilesFn?: (files: string[]) => Record<string, string>
 ): number {
   let applied = 0;
   for (const action of actions) {
@@ -223,6 +224,7 @@ export function applyDistillationActions(
         trigger_cmd: action.trigger_cmd ?? null,
         git_sha: gitSha,
         watched_files: watched,
+        file_hashes: hashFilesFn ? hashFilesFn(watched) : {},
       });
       applied += 1;
     } else if (action.type === "draft_skill" && skillStore) {
@@ -240,6 +242,7 @@ export function applyDistillationActions(
           content: action.content,
           verify_cmd: action.verify_cmd ?? null,
           watched_files: watched,
+          file_hashes: hashFilesFn ? hashFilesFn(watched) : {},
           git_sha: gitSha,
         });
       }

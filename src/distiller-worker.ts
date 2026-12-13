@@ -10,7 +10,7 @@ import {
   parseDistillationOutput,
   releaseLock,
 } from "./distiller.ts";
-import { getHeadSha } from "./injector.ts";
+import { getHeadSha, hashWatchedFiles } from "./injector.ts";
 import { SkillStore } from "./skills.ts";
 import { defaultSkillsDir, MetisStore } from "./store.ts";
 
@@ -85,7 +85,14 @@ function main(): void {
     const actions = parseDistillationOutput(stdout);
     const gitSha = getHeadSha(cwd);
     const fallbackFiles = Array.from(new Set(episodes.flatMap((e) => e.edited_files)));
-    applyDistillationActions(store, actions, gitSha, fallbackFiles, skillStore);
+    applyDistillationActions(
+      store,
+      actions,
+      gitSha,
+      fallbackFiles,
+      skillStore,
+      (files) => hashWatchedFiles(cwd, files)
+    );
     store.markEpisodesDistilled(episodes.map((e) => e.id));
   } catch {
     // Fail-soft: leave distilled = 0 so episodes are retried on the next run
