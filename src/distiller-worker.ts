@@ -101,40 +101,41 @@ function main(): void {
       return;
     }
 
-    const episodes = store.listPendingEpisodes(config.distiller.batchLimit);
-    if (episodes.length === 0) {
-      return;
-    }
-
     const skillStore = new SkillStore(defaultSkillsDir(cwd));
-    const existingRules = store.listActiveRules(0);
-    const existingSkills = skillStore.listSkills();
-    const prompt = buildDistillationPrompt(episodes, existingRules, existingSkills);
-    piArgs.push("-p", prompt);
+    const maxBatches = 5;
+    for (let batch = 0; batch < maxBatches; batch += 1) {
+      const episodes = store.listPendingEpisodes(config.distiller.batchLimit);
+      if (episodes.length === 0) {
+        break;
+      }
 
-    const stdout = execFileSync(piBin, piArgs, {
-      cwd,
-      encoding: "utf-8",
-      timeout: config.distiller.timeoutMs,
-      env: {
-        ...process.env,
-        PI_METIS_DISABLED: "1",
-      },
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+      const existingRules = store.listActiveRules(0);
+      const existingSkills = skillStore.listSkills();
+      const prompt = buildDistillationPrompt(episodes, existingRules, existingSkills);
+      const stdout = execFileSync(piBin, [...piArgs, "-p", prompt], {
+        cwd,
+        encoding: "utf-8",
+        timeout: config.distiller.timeoutMs,
+        env: {
+          ...process.env,
+          PI_METIS_DISABLED: "1",
+        },
+        stdio: ["ignore", "pipe", "ignore"],
+      });
 
-    const actions = parseDistillationOutput(stdout);
-    const gitSha = getHeadSha(cwd);
-    const fallbackFiles = Array.from(new Set(episodes.flatMap((e) => e.edited_files)));
-    applyDistillationActions(
-      store,
-      actions,
-      gitSha,
-      fallbackFiles,
-      skillStore,
-      (files) => hashWatchedFiles(cwd, files)
-    );
-    store.markEpisodesDistilled(episodes.map((e) => e.id));
+      const actions = parseDistillationOutput(stdout);
+      const gitSha = getHeadSha(cwd);
+      const fallbackFiles = Array.from(new Set(episodes.flatMap((e) => e.edited_files)));
+      applyDistillationActions(
+        store,
+        actions,
+        gitSha,
+        fallbackFiles,
+        skillStore,
+        (files) => hashWatchedFiles(cwd, files)
+      );
+      store.markEpisodesDistilled(episodes.map((e) => e.id));
+    }
   } catch {
     // Fail-soft: leave distilled = 0 so episodes are retried on the next run
   } finally {

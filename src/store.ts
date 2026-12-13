@@ -254,6 +254,7 @@ export class MetisStore {
     }
     this.db = new DatabaseSync(dbPath, { timeout: this.config.store.sqliteTimeoutMs });
     this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(this.config.store.sqliteTimeoutMs))};`);
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.migrate();
   }
