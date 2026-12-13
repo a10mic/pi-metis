@@ -186,6 +186,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
     pinned?: boolean;
     tier?: "project" | "global";
     replace_id?: string;
+    reason?: string;
   }>({
     name: "metis_remember",
     label: "Remember Rule",
@@ -210,6 +211,9 @@ export default function metisExtension(pi: ExtensionAPI): void {
       replace_id: Type.Optional(
         Type.String({ description: "Optional existing rule ID (or 8-char prefix) to update in place while preserving confidence history" })
       ),
+      reason: Type.Optional(
+        Type.String({ description: "Optional reason for superseding when replace_id is provided" })
+      ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const { store: s, globalStore: gs } = ensureInitialized(ctx);
@@ -224,6 +228,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
             watched_files: params.watched_files,
             pinned: params.pinned,
             git_sha: getHeadSha(repoRoot),
+            reason: params.reason,
           }) ??
           gs.updateRule(params.replace_id, {
             content: params.content,
@@ -231,6 +236,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
             watched_files: params.watched_files,
             pinned: params.pinned,
             git_sha: "none",
+            reason: params.reason,
           });
         if (!updated) {
           return {
@@ -304,12 +310,13 @@ export default function metisExtension(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool<{ id: string }>({
+  pi.registerTool<{ id: string; reason?: string }>({
     name: "metis_forget",
     label: "Forget Rule",
     description: "Archive an outdated or incorrect rule from Metis memory (project or global).",
     parameters: Type.Object({
       id: Type.String({ description: "Rule ID (full UUID or 8-char prefix)" }),
+      reason: Type.Optional(Type.String({ description: "Optional reason for archiving" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const { store: s, globalStore: gs } = ensureInitialized(ctx);
@@ -317,7 +324,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
         .listAllRules()
         .find((r) => r.id === params.id || r.id.startsWith(params.id));
       if (projectMatch) {
-        s.reanchorRule(projectMatch.id, getHeadSha(repoRoot), false);
+        s.reanchorRule(projectMatch.id, getHeadSha(repoRoot), false, Date.now(), params.reason);
         updateStatusline(ctx);
         return {
           content: [{ type: "text", text: `Archived rule [${projectMatch.id.slice(0, 8)}].` }],
@@ -327,7 +334,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
         .listAllRules()
         .find((r) => r.id === params.id || r.id.startsWith(params.id));
       if (globalMatch) {
-        gs.reanchorRule(globalMatch.id, "none", false);
+        gs.reanchorRule(globalMatch.id, "none", false, Date.now(), params.reason);
         return {
           content: [{ type: "text", text: `Archived global rule [${globalMatch.id.slice(0, 8)}].` }],
         };
