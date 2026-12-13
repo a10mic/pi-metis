@@ -141,9 +141,10 @@ export class SkillStore {
     if (!existing) return null;
 
     const cleanNew = scanAndRedact(newText).sanitized;
-    const updatedBody = existing.body.includes(oldText)
-      ? existing.body.replace(oldText, cleanNew)
-      : `${existing.body}\n\n${cleanNew}`.trim();
+    const updatedBody =
+      oldText.length > 0 && existing.body.includes(oldText)
+        ? existing.body.replace(oldText, cleanNew)
+        : `${existing.body}\n\n${cleanNew}`.trim();
 
     const serialized = serializeSkill({
       name: existing.name,
