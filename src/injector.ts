@@ -296,11 +296,9 @@ export function selectRulesForTurn(
       }
 
       let score = rule.confidence;
-      if (rule.times_injected > 0) {
-        const helpRate = Math.min(1, rule.times_helped / rule.times_injected);
-        const failRate = Math.min(1, rule.times_failed / rule.times_injected);
-        score += helpRate * 0.5 - failRate * 0.5;
-      }
+      const helpRate = (rule.times_helped + 1) / (rule.times_injected + 4);
+      const failRate = rule.times_failed / (rule.times_injected + 4);
+      score += helpRate * 0.5 - failRate * 0.5;
       if (rule.pinned) score += 3.0;
       if (matchesActiveFile) score += 2.0;
       else if (isGlobalScope) score += 0.5;

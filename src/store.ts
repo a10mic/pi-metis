@@ -111,6 +111,22 @@ interface RawEpisodeRow {
 
 export function resolveRepoRoot(cwd: string): string {
   try {
+    const commonDir = execFileSync("git", ["rev-parse", "--git-common-dir"], {
+      cwd,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (commonDir) {
+      const resolvedCommon = path.resolve(cwd, commonDir);
+      if (path.basename(resolvedCommon) === ".git") {
+        return path.dirname(resolvedCommon);
+      }
+      return resolvedCommon;
+    }
+  } catch {
+    // Not a git repo or older git
+  }
+  try {
     const out = execFileSync("git", ["rev-parse", "--show-toplevel"], {
       cwd,
       encoding: "utf-8",

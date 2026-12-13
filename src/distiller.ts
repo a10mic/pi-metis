@@ -130,6 +130,8 @@ export function buildDistillationPrompt(
     "You are a concise engineering memory distiller.",
     "Given these verified causal episodes (with diff_excerpt) and turn reflections, extract ONLY reusable, non-obvious codebase rules or multi-step skill procedures.",
     "IMPORTANT: If pass_cmd does NOT actually verify fail_cmd (e.g. git status or ls after a test failure) or diff_excerpt is unrelated, return noop.",
+    "For rework_detected episodes, return noop if the follow-up edit simply added new functionality rather than correcting or reverting the prior edit.",
+    "Keep watched_files tightly scoped to specific leaf/config files the rule directly depends on (avoid high-churn hub files like index.ts or package.json unless essential); use scope_glob for directory scoping.",
     "Use draft_skill ONLY when 3+ episodes cluster around a repeatable multi-step workflow; otherwise use create_rule or noop.",
     "Discard one-off typos, routine chatter, already-covered rules, or transient flakes as noop.",
     "Respond ONLY with a valid JSON array of objects matching one of:",

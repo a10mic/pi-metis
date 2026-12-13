@@ -17,7 +17,7 @@ Instead of appending unbounded markdown reflections, `pi-metis` treats learned r
   - `metis_session_search(query, current_project_only?, limit?)` — zero-DB anchor search across Pi's `.jsonl` session transcripts on demand.
   - `metis_distill()` — trigger background distillation of pending episodes on demand.
 - **Blob-Hash & Git-Anchored Staleness (`injector.ts`, `skills.ts`):** Tracks `sha256` `file_hashes` and `git diff` / `git status -u` for `watched_files`, marking affected rules and skills `stale` for re-verification without auto-discarding them.
-- **KV-Cache-Safe Injection (`injector.ts`):** Leaves `systemPrompt` untouched, injects up to 4 scoped rules (~1200 chars) ranked by confidence, empirical helpfulness, scope, and FTS5 BM25, deduplicates per session, and resets on `session_compact`.
+- **KV-Cache-Safe Injection (`injector.ts`):** Leaves `systemPrompt` untouched, injects up to 4 scoped rules (~1200 chars) ranked by confidence, Bayesian-smoothed empirical helpfulness, scope, and FTS5 BM25, deduplicates per session, and resets on `session_compact`.
 - **Guarded Background Distillation (`distiller.ts`, `distiller-worker.ts`):** Spawns a detached Node 24 worker running `pi --no-session -p` with `PI_METIS_DISABLED=1` and a PID lockfile to distill pending episodes (`create_rule`, `draft_skill`, `noop`) or consolidate duplicate rules without blocking turns.
 - **Secret & Injection Guards (`secrets.ts`, `store.ts`):** Redacts API keys, bearer tokens, private keys, high-entropy secrets, and prompt-injection breakout tags/directives before any disk write, and enforces strict rule/excerpt/skill/injection limits.
 
@@ -54,7 +54,7 @@ pi install /path/to/pi-metis
 
 ## Storage & Configuration
 
-All state is stored outside target repositories under `~/.pi/metis/` (override with `PI_METIS_HOME`):
+All state is stored outside target repositories under `~/.pi/metis/` (override with `PI_METIS_HOME`). Project hashes are anchored to `git rev-parse --git-common-dir` (falling back to `--show-toplevel` and `cwd`), so subdirectories and linked git worktrees share the same project database:
 
 ```text
 ~/.pi/metis/
