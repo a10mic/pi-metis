@@ -9,6 +9,7 @@ import {
   releaseLock,
 } from "../src/distiller.ts";
 import metisExtension from "../src/index.ts";
+import { SkillStore } from "../src/skills.ts";
 import { MetisStore } from "../src/store.ts";
 import type { ExtensionAPI } from "../src/types.ts";
 
@@ -76,5 +77,45 @@ describe("distiller & guards", () => {
 
     metisExtension(fakePi);
     expect(hookCount).toBe(0);
+  });
+
+  it("applies draft_skill actions into SkillStore (create and append)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "metis-distill-skill-"));
+    tempDirs.push(dir);
+    const store = new MetisStore(":memory:");
+    const skillStore = new SkillStore(dir);
+
+    const raw = JSON.stringify([
+      {
+        type: "draft_skill",
+        name: "release-check",
+        description: "Pre-release verification workflow",
+        content: "1. Run npm run typecheck\n2. Run npm test",
+        verify_cmd: "npm test",
+      },
+    ]);
+
+    const actions = parseDistillationOutput(raw);
+    expect(actions).toHaveLength(1);
+    expect(applyDistillationActions(store, actions, "sha1", [], skillStore)).toBe(1);
+
+    const created = skillStore.getSkill("release-check");
+    expect(created?.verify_cmd).toBe("npm test");
+    expect(created?.body).toContain("1. Run npm run typecheck");
+
+    // Second draft_skill with same name appends cleanly instead of overwriting
+    const raw2 = JSON.stringify([
+      {
+        type: "draft_skill",
+        name: "release-check",
+        description: "Pre-release verification workflow",
+        content: "3. Verify git status is clean",
+      },
+    ]);
+    applyDistillationActions(store, parseDistillationOutput(raw2), "sha2", [], skillStore);
+    const updated = skillStore.getSkill("release-check");
+    expect(updated?.body).toContain("1. Run npm run typecheck");
+    expect(updated?.body).toContain("3. Verify git status is clean");
+    store.close();
   });
 });

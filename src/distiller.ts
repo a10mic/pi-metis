@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG, type MetisConfig } from "./config.ts";
+import type { MetisSkill, SkillStore } from "./skills.ts";
 import { defaultLockPath, type Episode, type MetisStore, type Rule } from "./store.ts";
 
 export const LOCK_TTL_MS = DEFAULT_CONFIG.distiller.lockTtlMs;
@@ -14,6 +15,13 @@ export type DistillationAction =
       scope_glob: string;
       trigger_cmd?: string | null;
       watched_files?: string[];
+    }
+  | {
+      type: "draft_skill";
+      name: string;
+      description: string;
+      content: string;
+      verify_cmd?: string | null;
     }
   | {
       type: "noop";
@@ -82,7 +90,8 @@ export function releaseLock(lockPath: string): void {
 
 export function buildDistillationPrompt(
   episodes: Episode[],
-  existingRules: Rule[] = []
+  existingRules: Rule[] = [],
+  existingSkills: MetisSkill[] = []
 ): string {
   const serialized = JSON.stringify(
     episodes.map((ep) => ({
@@ -106,14 +115,26 @@ export function buildDistillationPrompt(
         ]
       : [];
 
+  const skillsSection =
+    existingSkills.length > 0
+      ? [
+          "",
+          "Existing Metis skills (use same name to append/update if relevant):",
+          ...existingSkills.slice(0, 10).map((s) => `- ${s.name}: ${s.description}`),
+        ]
+      : [];
+
   return [
     "You are a concise engineering memory distiller.",
-    "Given these verified causal episodes and turn reflections, extract ONLY reusable, non-obvious codebase rules or user preferences.",
+    "Given these verified causal episodes and turn reflections, extract ONLY reusable, non-obvious codebase rules or multi-step skill procedures.",
+    "Use draft_skill ONLY when 3+ episodes cluster around a repeatable multi-step workflow; otherwise use create_rule or noop.",
     "Discard one-off typos, routine chatter, already-covered rules, or transient flakes as noop.",
     "Respond ONLY with a valid JSON array of objects matching one of:",
     '1) {"type":"create_rule","content":"<max 200 chars actionable rule>","scope_glob":"<glob like src/** or *>","trigger_cmd":"<optional command or null>","watched_files":["<relative paths>"]}',
-    '2) {"type":"noop","reason":"<brief reason>"}',
+    '2) {"type":"draft_skill","name":"<kebab-case-slug>","description":"<short description>","content":"<markdown steps & pitfalls>","verify_cmd":"<optional shell command or null>"}',
+    '3) {"type":"noop","reason":"<brief reason>"}',
     ...existingSection,
+    ...skillsSection,
     "",
     "Episodes:",
     serialized,
@@ -143,6 +164,23 @@ export function parseDistillationOutput(rawOutput: string): DistillationAction[]
         reason: typeof item.reason === "string" ? item.reason : undefined,
       });
     } else if (
+      item.type === "draft_skill" &&
+      typeof item.name === "string" &&
+      item.name.trim().length > 0 &&
+      typeof item.content === "string" &&
+      item.content.trim().length > 0
+    ) {
+      actions.push({
+        type: "draft_skill",
+        name: item.name.trim(),
+        description:
+          typeof item.description === "string" && item.description.trim()
+            ? item.description.trim()
+            : item.name.trim(),
+        content: item.content.trim(),
+        verify_cmd: typeof item.verify_cmd === "string" ? item.verify_cmd : null,
+      });
+    } else if (
       item.type === "create_rule" &&
       typeof item.content === "string" &&
       item.content.trim().length > 0
@@ -165,25 +203,41 @@ export function applyDistillationActions(
   store: MetisStore,
   actions: DistillationAction[],
   gitSha: string,
-  fallbackWatchedFiles: string[] = []
+  fallbackWatchedFiles: string[] = [],
+  skillStore?: SkillStore
 ): number {
-  let created = 0;
+  let applied = 0;
   for (const action of actions) {
-    if (action.type !== "create_rule") continue;
-    const watched =
-      action.watched_files && action.watched_files.length > 0
-        ? action.watched_files
-        : fallbackWatchedFiles;
-    store.insertRule({
-      content: action.content,
-      scope_glob: action.scope_glob,
-      trigger_cmd: action.trigger_cmd ?? null,
-      git_sha: gitSha,
-      watched_files: watched,
-    });
-    created += 1;
+    if (action.type === "create_rule") {
+      const watched =
+        action.watched_files && action.watched_files.length > 0
+          ? action.watched_files
+          : fallbackWatchedFiles;
+      store.insertRule({
+        content: action.content,
+        scope_glob: action.scope_glob,
+        trigger_cmd: action.trigger_cmd ?? null,
+        git_sha: gitSha,
+        watched_files: watched,
+      });
+      applied += 1;
+    } else if (action.type === "draft_skill" && skillStore) {
+      const existing = skillStore.getSkill(action.name);
+      if (existing) {
+        skillStore.patchSkill(action.name, "", action.content, gitSha);
+      } else {
+        skillStore.createSkill({
+          name: action.name,
+          description: action.description,
+          content: action.content,
+          verify_cmd: action.verify_cmd ?? null,
+          git_sha: gitSha,
+        });
+      }
+      applied += 1;
+    }
   }
-  return created;
+  return applied;
 }
 
 export function maybeSpawnDistiller(
