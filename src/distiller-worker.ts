@@ -14,21 +14,31 @@ import { getHeadSha, hashWatchedFiles } from "./injector.ts";
 import { SkillStore } from "./skills.ts";
 import { defaultSkillsDir, MetisStore } from "./store.ts";
 
-function parseArgs(argv: string[]): { dbPath: string; cwd: string; lockPath: string } {
+function parseArgs(argv: string[]): {
+  dbPath: string;
+  cwd: string;
+  lockPath: string;
+  runtimeProvider?: string;
+  runtimeModel?: string;
+} {
   let dbPath = "";
   let cwd = process.cwd();
   let lockPath = "";
+  let runtimeProvider: string | undefined;
+  let runtimeModel: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--db" && argv[i + 1]) dbPath = argv[++i];
     else if (argv[i] === "--cwd" && argv[i + 1]) cwd = argv[++i];
     else if (argv[i] === "--lock" && argv[i + 1]) lockPath = argv[++i];
+    else if (argv[i] === "--provider" && argv[i + 1]) runtimeProvider = argv[++i];
+    else if (argv[i] === "--model" && argv[i + 1]) runtimeModel = argv[++i];
   }
 
   if (!dbPath || !lockPath) {
     throw new Error("Missing required --db or --lock arguments");
   }
-  return { dbPath, cwd, lockPath };
+  return { dbPath, cwd, lockPath, runtimeProvider, runtimeModel };
 }
 
 function resolvePiBin(configured: string | null): string {
@@ -44,7 +54,7 @@ function resolvePiBin(configured: string | null): string {
 }
 
 function main(): void {
-  const { dbPath, cwd, lockPath } = parseArgs(process.argv.slice(2));
+  const { dbPath, cwd, lockPath, runtimeProvider, runtimeModel } = parseArgs(process.argv.slice(2));
   const config = loadMetisConfig(cwd);
   if (!acquireLock(lockPath, Date.now(), config.distiller.lockTtlMs)) {
     return;
@@ -61,12 +71,14 @@ function main(): void {
     const existingRules = store.listActiveRules(0);
     const existingSkills = skillStore.listSkills();
     const prompt = buildDistillationPrompt(episodes, existingRules, existingSkills);
+    const effectiveProvider = config.distiller.provider ?? runtimeProvider;
+    const effectiveModel = config.distiller.model ?? runtimeModel;
     const piArgs = ["--no-session"];
-    if (config.distiller.provider) {
-      piArgs.push("--provider", config.distiller.provider);
+    if (effectiveProvider) {
+      piArgs.push("--provider", effectiveProvider);
     }
-    if (config.distiller.model) {
-      piArgs.push("--model", config.distiller.model);
+    if (effectiveModel) {
+      piArgs.push("--model", effectiveModel);
     }
     piArgs.push("-p", prompt);
 

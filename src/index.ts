@@ -1,7 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { loadMetisConfig, type MetisConfig } from "./config.ts";
+import { loadMetisConfig, saveGlobalDistillerModel, type MetisConfig } from "./config.ts";
 import { maybeSpawnDistiller } from "./distiller.ts";
 import {
   getHeadSha,
@@ -42,6 +42,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
   let repoRoot = process.cwd();
   let paused = false;
   let policyInjected = false;
+  let lastModel: { provider?: string; id?: string } | undefined;
   const injectedInSession = new Set<string>();
 
   function ensureInitialized(ctx: ExtensionContext): {
@@ -67,6 +68,9 @@ export default function metisExtension(pi: ExtensionAPI): void {
     }
     if (!observer) {
       observer = new Observer(store, ctx.sessionId || randomUUID(), repoRoot, config);
+    }
+    if (ctx.model) {
+      lastModel = ctx.model;
     }
     return { store, globalStore, skillStore, observer, config };
   }
@@ -153,7 +157,14 @@ export default function metisExtension(pi: ExtensionAPI): void {
       obs.onAgentEnd(Boolean(event.aborted), event.messages);
       updateStatusline(ctx);
       if (!paused) {
-        maybeSpawnDistiller(s, s.dbPath, repoRoot, defaultLockPath(repoRoot), cfg);
+        maybeSpawnDistiller(
+          s,
+          s.dbPath,
+          repoRoot,
+          defaultLockPath(repoRoot),
+          cfg,
+          ctx.model ?? lastModel
+        );
       }
     } catch {
       // Fail-soft
@@ -170,7 +181,14 @@ export default function metisExtension(pi: ExtensionAPI): void {
     try {
       if (store) {
         if (!paused) {
-          maybeSpawnDistiller(store, store.dbPath, repoRoot, defaultLockPath(repoRoot), config ?? undefined);
+          maybeSpawnDistiller(
+            store,
+            store.dbPath,
+            repoRoot,
+            defaultLockPath(repoRoot),
+            config ?? undefined,
+            lastModel
+          );
         }
         store.close();
         store = null;
@@ -563,7 +581,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
 
   pi.registerCommand("metis", {
     description:
-      "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | export | skills | apply-skill <name>)",
+      "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | export | skills | apply-skill <name> | model [auto|provider/model])",
     handler: (args, ctx) => {
       const rawArgs = (args || "status").trim();
       const [subRaw, ...rest] = rawArgs.split(/\s+/);
@@ -600,10 +618,38 @@ export default function metisExtension(pi: ExtensionAPI): void {
           s.dbPath,
           repoRoot,
           defaultLockPath(repoRoot),
-          cfg
+          cfg,
+          ctx.model ?? lastModel
         );
         ctx.ui?.notify?.(
           spawned ? "Background distillation started." : "No pending episodes or distiller already running.",
+          "info"
+        );
+        return;
+      }
+
+      if (sub === "model") {
+        if (rest.length === 0) {
+          const active = cfg.distiller.model
+            ? `${cfg.distiller.provider ? `${cfg.distiller.provider}/` : ""}${cfg.distiller.model}`
+            : `auto (running Pi model${lastModel?.id ? `: ${lastModel.provider ? `${lastModel.provider}/` : ""}${lastModel.id}` : ""})`;
+          ctx.ui?.notify?.(`Distiller model: ${active}`, "info");
+          return;
+        }
+        if (rest[0] === "auto" || rest[0] === "reset") {
+          cfg.distiller.provider = null;
+          cfg.distiller.model = null;
+          const savedPath = saveGlobalDistillerModel(null, null);
+          ctx.ui?.notify?.(`Distiller model reset to auto (saved to ${savedPath}).`, "info");
+          return;
+        }
+        const provider = rest.length >= 2 ? rest[0] : null;
+        const model = rest.length >= 2 ? rest.slice(1).join(" ") : rest[0];
+        cfg.distiller.provider = provider;
+        cfg.distiller.model = model;
+        const savedPath = saveGlobalDistillerModel(provider, model);
+        ctx.ui?.notify?.(
+          `Distiller model set to ${provider ? `${provider} ` : ""}${model} (saved to ${savedPath}).`,
           "info"
         );
         return;

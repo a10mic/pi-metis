@@ -257,16 +257,21 @@ export function maybeSpawnDistiller(
   dbPath: string,
   cwd: string,
   lockPath = defaultLockPath(cwd),
-  config: MetisConfig = DEFAULT_CONFIG
+  config: MetisConfig = DEFAULT_CONFIG,
+  runtimeModel?: { provider?: string; id?: string }
 ): boolean {
   const pending = store.listPendingEpisodes(1);
   if (pending.length === 0) return false;
   if (isLockActive(lockPath, Date.now(), config.distiller.lockTtlMs)) return false;
 
   const workerPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "distiller-worker.ts");
+  const args = [workerPath, "--db", dbPath, "--cwd", cwd, "--lock", lockPath];
+  if (runtimeModel?.provider) args.push("--provider", runtimeModel.provider);
+  if (runtimeModel?.id) args.push("--model", runtimeModel.id);
+
   const child = spawn(
     process.execPath,
-    [workerPath, "--db", dbPath, "--cwd", cwd, "--lock", lockPath],
+    args,
     {
       cwd,
       detached: true,
