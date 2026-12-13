@@ -11,7 +11,8 @@ import {
   releaseLock,
 } from "./distiller.ts";
 import { getHeadSha } from "./injector.ts";
-import { MetisStore } from "./store.ts";
+import { SkillStore } from "./skills.ts";
+import { defaultSkillsDir, MetisStore } from "./store.ts";
 
 function parseArgs(argv: string[]): { dbPath: string; cwd: string; lockPath: string } {
   let dbPath = "";
@@ -56,8 +57,10 @@ function main(): void {
       return;
     }
 
+    const skillStore = new SkillStore(defaultSkillsDir(cwd));
     const existingRules = store.listActiveRules(0);
-    const prompt = buildDistillationPrompt(episodes, existingRules);
+    const existingSkills = skillStore.listSkills();
+    const prompt = buildDistillationPrompt(episodes, existingRules, existingSkills);
     const piArgs = ["--no-session"];
     if (config.distiller.provider) {
       piArgs.push("--provider", config.distiller.provider);
@@ -82,7 +85,7 @@ function main(): void {
     const actions = parseDistillationOutput(stdout);
     const gitSha = getHeadSha(cwd);
     const fallbackFiles = Array.from(new Set(episodes.flatMap((e) => e.edited_files)));
-    applyDistillationActions(store, actions, gitSha, fallbackFiles);
+    applyDistillationActions(store, actions, gitSha, fallbackFiles, skillStore);
     store.markEpisodesDistilled(episodes.map((e) => e.id));
   } catch {
     // Fail-soft: leave distilled = 0 so episodes are retried on the next run
