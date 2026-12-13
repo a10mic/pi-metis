@@ -148,4 +148,29 @@ describe("injector", () => {
     expect(res.formatted).toContain(staleRule.id.slice(0, 8));
     store.close();
   });
+
+  it("ranks empirically helpful rules above untested rules with equal confidence", () => {
+    const store = new MetisStore(":memory:");
+    const untested = store.insertRule({
+      content: "Untested database convention",
+      scope_glob: "src/**",
+      git_sha: "abc",
+      confidence: 0.6,
+    });
+    const proven = store.insertRule({
+      content: "Proven database convention",
+      scope_glob: "src/**",
+      git_sha: "abc",
+      confidence: 0.6,
+    });
+
+    store.incrementInjected([proven.id, proven.id, proven.id]);
+    store.adjustConfidence(proven.id, 0, 3, 0);
+
+    const injected = new Set<string>();
+    const res = selectRulesForTurn(store, "database", ["src/db.ts"], injected);
+    expect(res.rules[0].id).toBe(proven.id);
+    expect(res.rules[1].id).toBe(untested.id);
+    store.close();
+  });
 });
