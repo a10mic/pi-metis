@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildFtsQuery,
   getHeadSha,
+  hashWatchedFiles,
   matchGlob,
   refreshStaleness,
   selectRulesForTurn,
@@ -171,6 +172,38 @@ describe("injector", () => {
     const res = selectRulesForTurn(store, "database", ["src/db.ts"], injected);
     expect(res.rules[0].id).toBe(proven.id);
     expect(res.rules[1].id).toBe(untested.id);
+    store.close();
+  });
+
+  it("detects blob-hash staleness in unborn repos and ignores reverted edits", () => {
+    const repo = makeTempRepo();
+    expect(getHeadSha(repo)).toBe("none");
+
+    const filePath = path.join(repo, "config.ts");
+    fs.writeFileSync(filePath, "export const port = 3000;\n");
+    const hashes = hashWatchedFiles(repo, ["config.ts"]);
+
+    const store = new MetisStore(":memory:");
+    const rule = store.insertRule({
+      content: "Server listens on port 3000",
+      scope_glob: "config.ts",
+      git_sha: "none",
+      watched_files: ["config.ts"],
+      file_hashes: hashes,
+    });
+
+    // Unchanged content -> stays active
+    expect(refreshStaleness(store, repo).markedStale).toBe(0);
+
+    // Edit content -> marked stale even with git_sha === 'none'
+    fs.writeFileSync(filePath, "export const port = 4000;\n");
+    expect(refreshStaleness(store, repo).markedStale).toBe(1);
+    expect(store.getRuleById(rule.id)?.status).toBe("stale");
+
+    // Re-anchor with new hashes -> active again
+    store.reanchorRule(rule.id, "none", true, Date.now(), undefined, hashWatchedFiles(repo, ["config.ts"]));
+    expect(store.getRuleById(rule.id)?.status).toBe("active");
+    expect(refreshStaleness(store, repo).markedStale).toBe(0);
     store.close();
   });
 });
