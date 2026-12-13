@@ -45,6 +45,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
   let paused = false;
   let policyInjected = false;
   let lastModel: { provider?: string; id?: string } | undefined;
+  let lastMessages: unknown[] | undefined;
   const injectedInSession = new Set<string>();
 
   function ensureInitialized(ctx: ExtensionContext): {
@@ -110,6 +111,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
         config: cfg,
       } = ensureInitialized(ctx);
       const prompt = event.prompt ?? "";
+      obs.onTurnStart(prompt);
       const includePolicy = !policyInjected;
       const { rules, formatted } = selectRulesForTurn(
         s,
@@ -170,6 +172,9 @@ export default function metisExtension(pi: ExtensionAPI): void {
     try {
       const { store: s, observer: obs, config: cfg } = ensureInitialized(ctx);
       const alreadySaved = obs.wasSavedInTurn();
+      if (Array.isArray(event.messages)) {
+        lastMessages = event.messages;
+      }
       obs.onAgentEnd(Boolean(event.aborted), event.messages);
       updateStatusline(ctx);
       if (!paused && cfg.distiller.mode === "auto" && !alreadySaved) {
@@ -188,6 +193,11 @@ export default function metisExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_compact", (_event, ctx) => {
+    try {
+      observer?.captureSessionFlush(lastMessages);
+    } catch {
+      // Fail-soft
+    }
     injectedInSession.clear();
     policyInjected = false;
     updateStatusline(ctx);
@@ -196,6 +206,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => {
     try {
       if (store) {
+        observer?.captureSessionFlush(lastMessages);
         if (!paused && config?.distiller.mode !== "on-demand") {
           maybeSpawnDistiller(
             store,

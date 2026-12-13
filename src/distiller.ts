@@ -101,6 +101,7 @@ export function buildDistillationPrompt(
       fail_cmd: ep.fail_cmd,
       fail_excerpt: ep.fail_excerpt,
       edited_files: ep.edited_files,
+      diff_excerpt: ep.diff_excerpt || undefined,
       pass_cmd: ep.pass_cmd,
     })),
     null,
@@ -127,7 +128,8 @@ export function buildDistillationPrompt(
 
   return [
     "You are a concise engineering memory distiller.",
-    "Given these verified causal episodes and turn reflections, extract ONLY reusable, non-obvious codebase rules or multi-step skill procedures.",
+    "Given these verified causal episodes (with diff_excerpt) and turn reflections, extract ONLY reusable, non-obvious codebase rules or multi-step skill procedures.",
+    "IMPORTANT: If pass_cmd does NOT actually verify fail_cmd (e.g. git status or ls after a test failure) or diff_excerpt is unrelated, return noop.",
     "Use draft_skill ONLY when 3+ episodes cluster around a repeatable multi-step workflow; otherwise use create_rule or noop.",
     "Discard one-off typos, routine chatter, already-covered rules, or transient flakes as noop.",
     "Respond ONLY with a valid JSON array of objects matching one of:",

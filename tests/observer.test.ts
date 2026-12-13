@@ -17,12 +17,34 @@ describe("Observer", () => {
 
     obs.onToolResult({
       toolName: "edit",
-      input: { path: "/repo/src/math.ts" },
+      input: {
+        path: "/repo/src/styles.css",
+        oldText: "color: red;",
+        newText: "color: blue;",
+      },
+      isError: false,
+    });
+    obs.onToolResult({
+      toolName: "edit",
+      input: {
+        path: "/repo/src/math.ts",
+        oldText: "return a - b;",
+        newText: "return a + b;",
+      },
       isError: false,
     });
     expect(obs.getState()).toBe("PATCHING");
 
-    // Any subsequent passing command transitions to IDLE and lets the distiller LLM judge
+    // Unrelated command (git status) should NOT falsely close PATCHING
+    obs.onToolResult({
+      toolName: "bash",
+      input: { command: "git status" },
+      isError: false,
+    });
+    expect(obs.getState()).toBe("PATCHING");
+    expect(store.listPendingEpisodes()).toHaveLength(0);
+
+    // Matching/related command closes PATCHING and prioritizes math.ts diff (from stderr)
     obs.onToolResult({
       toolName: "bash",
       input: { command: "just ci" },
@@ -32,7 +54,8 @@ describe("Observer", () => {
 
     const pending = store.listPendingEpisodes();
     expect(pending).toHaveLength(1);
-    expect(pending[0].edited_files).toEqual(["src/math.ts"]);
+    expect(pending[0].edited_files).toEqual(["src/styles.css", "src/math.ts"]);
+    expect(pending[0].diff_excerpt).toContain("return a + b;");
     store.close();
   });
 
@@ -92,6 +115,44 @@ describe("Observer", () => {
     expect(pending[0].kind).toBe("turn_reflection");
     expect(pending[0].fail_cmd).toBe("turn_error");
     expect(pending[0].fail_excerpt).toContain("FOO=1");
+    store.close();
+  });
+
+  it("detects deterministic rework on short user replies and flushes multi-turn sessions", () => {
+    const store = new MetisStore(":memory:");
+    const obs = new Observer(store, "sess-4", "/repo");
+
+    // Turn 1: edit auth.ts
+    obs.onTurnStart("Implement auth helper");
+    obs.onToolResult({ toolName: "edit", input: { path: "/repo/src/auth.ts" }, isError: false });
+    obs.onAgentEnd(false, [{ role: "user", content: "Implement auth helper" }]);
+    expect(store.listPendingEpisodes()).toHaveLength(0);
+
+    // Turn 2: short user correction (<250 chars) -> edit same file again -> rework_detected
+    obs.onTurnStart("Use jose instead of jsonwebtoken");
+    obs.onToolResult({ toolName: "edit", input: { path: "/repo/src/auth.ts" }, isError: false });
+    obs.onAgentEnd(false, [
+      { role: "user", content: "Use jose instead of jsonwebtoken" },
+      { role: "assistant", content: "Switched auth.ts to jose." },
+    ]);
+
+    const pending = store.listPendingEpisodes();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].fail_cmd).toBe("rework_detected");
+
+    // Session flush skips if memory was already written; works on >=3 turns with tool activity
+    expect(obs.captureSessionFlush([{ role: "user", content: "done" }])).toBe(false);
+
+    const obs2 = new Observer(store, "sess-5", "/repo");
+    for (let i = 0; i < 3; i += 1) {
+      obs2.onTurnStart(`Turn ${i}`);
+      obs2.onToolResult({ toolName: "read", input: { path: "/repo/README.md" }, isError: false });
+      obs2.onAgentEnd(false, [{ role: "user", content: `Turn ${i}` }]);
+    }
+    expect(
+      obs2.captureSessionFlush([{ role: "user", content: "Decided on Postgres" }])
+    ).toBe(true);
+    expect(store.listPendingEpisodes()).toHaveLength(2);
     store.close();
   });
 });

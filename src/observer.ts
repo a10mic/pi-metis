@@ -11,6 +11,9 @@ interface FailingRecord {
   excerpt: string;
 }
 
+const REWORK_MAX_PROMPT_CHARS = 250;
+const MAX_DIFF_EXCERPT_CHARS = 1000;
+
 function extractTextContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -39,16 +42,80 @@ function commandSignature(rawCmd: string): string {
   return tokens.slice(0, 2).join(" ") || rawCmd.trim();
 }
 
+function sharesCommandToken(failCmd: string, passCmd: string): boolean {
+  const tokenize = (s: string) =>
+    new Set(
+      (s.toLowerCase().match(/[a-z0-9_.-]{3,}/g) ?? []).filter(
+        (t) => t !== "run" && t !== "npx" && t !== "exec"
+      )
+    );
+  const a = tokenize(failCmd);
+  const b = tokenize(passCmd);
+  for (const tok of a) {
+    if (b.has(tok)) return true;
+  }
+  return false;
+}
+
+function formatEditDiff(relPath: string, input?: Record<string, unknown>): string {
+  if (!input) return "";
+  const oldText =
+    (typeof input.oldText === "string" && input.oldText) ||
+    (typeof input.old_string === "string" && input.old_string) ||
+    "";
+  const newText =
+    (typeof input.newText === "string" && input.newText) ||
+    (typeof input.new_string === "string" && input.new_string) ||
+    "";
+  if (oldText || newText) {
+    return `--- ${relPath}\n- ${oldText.trim().slice(0, 220)}\n+ ${newText.trim().slice(0, 220)}`;
+  }
+  const content = typeof input.content === "string" ? input.content : "";
+  if (content) {
+    return `--- ${relPath}\n+ ${content.trim().slice(0, 300)}`;
+  }
+  return "";
+}
+
+function buildPrioritizedDiffExcerpt(
+  editedDiffs: Map<string, string>,
+  failExcerpt: string
+): string {
+  if (editedDiffs.size === 0) return "";
+  const lowerExcerpt = failExcerpt.toLowerCase();
+  const entries = Array.from(editedDiffs.entries());
+  entries.sort(([fileA], [fileB]) => {
+    const baseA = path.basename(fileA).toLowerCase();
+    const baseB = path.basename(fileB).toLowerCase();
+    const hitA = lowerExcerpt.includes(fileA.toLowerCase()) || lowerExcerpt.includes(baseA) ? 1 : 0;
+    const hitB = lowerExcerpt.includes(fileB.toLowerCase()) || lowerExcerpt.includes(baseB) ? 1 : 0;
+    return hitB - hitA;
+  });
+  return entries
+    .map(([, hunk]) => hunk)
+    .filter(Boolean)
+    .join("\n\n")
+    .slice(0, MAX_DIFF_EXCERPT_CHARS);
+}
+
 export class Observer {
   private state: ObserverState = "IDLE";
   private failing: FailingRecord | null = null;
   private editedFiles = new Set<string>();
+  private editedDiffs = new Map<string, string>();
   private activeFiles = new Set<string>();
   private turnFailures = new Map<string, number>();
   private turnPassed = false;
   private turnHadAnyError = false;
   private causalRecordedInTurn = false;
   private savedInTurn = false;
+  private reworkDetectedInTurn = false;
+  private currentTurnUserPromptLen = 0;
+  private currentTurnEditedFiles = new Set<string>();
+  private lastTurnEditedFiles = new Set<string>();
+  private sessionTurnCount = 0;
+  private sessionHadToolActivity = false;
+  private sessionHadMemoryWrite = false;
   private injectedRuleIdsInTurn: string[] = [];
 
   private readonly store: MetisStore;
@@ -68,6 +135,13 @@ export class Observer {
     this.config = config;
   }
 
+  onTurnStart(prompt: string): void {
+    this.sessionTurnCount += 1;
+    this.currentTurnUserPromptLen = prompt.trim().length;
+    this.currentTurnEditedFiles.clear();
+    this.reworkDetectedInTurn = false;
+  }
+
   recordInjectedRules(ruleIds: string[]): void {
     for (const id of ruleIds) {
       if (!this.injectedRuleIdsInTurn.includes(id)) {
@@ -78,6 +152,7 @@ export class Observer {
 
   markSavedInTurn(): void {
     this.savedInTurn = true;
+    this.sessionHadMemoryWrite = true;
   }
 
   wasSavedInTurn(): boolean {
@@ -96,6 +171,7 @@ export class Observer {
     const toolName = event.toolName.toLowerCase();
 
     if (toolName === "read" || toolName === "edit" || toolName === "write") {
+      this.sessionHadToolActivity = true;
       const rawPath =
         (typeof event.input?.path === "string" && event.input.path) ||
         (typeof event.input?.file_path === "string" && event.input.file_path) ||
@@ -104,9 +180,19 @@ export class Observer {
         const rel = toRelativePath(rawPath, this.repoRoot);
         this.activeFiles.add(rel);
         if ((toolName === "edit" || toolName === "write") && !event.isError) {
+          this.currentTurnEditedFiles.add(rel);
+          if (
+            this.lastTurnEditedFiles.has(rel) &&
+            this.currentTurnUserPromptLen > 0 &&
+            this.currentTurnUserPromptLen < REWORK_MAX_PROMPT_CHARS
+          ) {
+            this.reworkDetectedInTurn = true;
+          }
           if (this.state === "FAILING" || this.state === "PATCHING") {
             this.state = "PATCHING";
             this.editedFiles.add(rel);
+            const hunk = formatEditDiff(rel, event.input);
+            if (hunk) this.editedDiffs.set(rel, hunk);
           }
         }
       }
@@ -114,6 +200,7 @@ export class Observer {
     }
 
     if (toolName !== "bash") return;
+    this.sessionHadToolActivity = true;
 
     const command =
       (typeof event.input?.command === "string" && event.input.command) ||
@@ -135,27 +222,38 @@ export class Observer {
       this.state = "FAILING";
       this.failing = { command, signature: sig, excerpt };
       this.editedFiles.clear();
+      this.editedDiffs.clear();
       return;
     }
 
-    // Command succeeded (exit 0) — let the distiller LLM judge root cause & reusability
+    // Command succeeded (exit 0)
     this.turnPassed = true;
     this.turnFailures.delete(sig);
 
     if (this.state === "PATCHING" && this.failing) {
+      const verifiedByCommand =
+        sig === this.failing.signature || sharesCommandToken(this.failing.command, command);
+      if (!verifiedByCommand) {
+        return;
+      }
+
+      const diffExcerpt = buildPrioritizedDiffExcerpt(this.editedDiffs, this.failing.excerpt);
       this.store.insertEpisode({
         session_id: this.sessionId,
         kind: "causal",
         fail_cmd: this.failing.command,
         fail_excerpt: this.failing.excerpt,
         edited_files: Array.from(this.editedFiles),
+        diff_excerpt: diffExcerpt,
         pass_cmd: command,
       });
       this.causalRecordedInTurn = true;
+      this.sessionHadMemoryWrite = true;
       this.turnFailures.delete(this.failing.signature);
       this.state = "IDLE";
       this.failing = null;
       this.editedFiles.clear();
+      this.editedDiffs.clear();
     }
   }
 
@@ -185,21 +283,40 @@ export class Observer {
       !this.causalRecordedInTurn &&
       !this.savedInTurn &&
       Array.isArray(messages) &&
-      messages.length > 0
+      messages.length > 0 &&
+      (this.turnHadAnyError || this.reworkDetectedInTurn)
     ) {
-      this.maybeCaptureTurnReflection(messages);
+      this.insertReflectionEpisode(
+        this.reworkDetectedInTurn ? "rework_detected" : "turn_error",
+        messages
+      );
     }
 
+    this.lastTurnEditedFiles = new Set(this.currentTurnEditedFiles);
+    this.currentTurnEditedFiles.clear();
     this.turnFailures.clear();
     this.turnPassed = false;
     this.turnHadAnyError = false;
     this.causalRecordedInTurn = false;
     this.savedInTurn = false;
+    this.reworkDetectedInTurn = false;
     this.injectedRuleIdsInTurn = [];
   }
 
-  private maybeCaptureTurnReflection(messages: unknown[]): void {
-    if (!this.turnHadAnyError) return;
+  captureSessionFlush(messages?: unknown[]): boolean {
+    if (
+      this.sessionTurnCount < 3 ||
+      !this.sessionHadToolActivity ||
+      this.sessionHadMemoryWrite ||
+      !Array.isArray(messages) ||
+      messages.length === 0
+    ) {
+      return false;
+    }
+    return this.insertReflectionEpisode("session_flush", messages);
+  }
+
+  private insertReflectionEpisode(trigger: string, messages: unknown[]): boolean {
     const recent = messages.slice(-6);
     const lines: string[] = [];
 
@@ -211,15 +328,17 @@ export class Observer {
       lines.push(`[${role}] ${content.trim().slice(0, 400)}`);
     }
 
-    if (lines.length === 0) return;
+    if (lines.length === 0) return false;
 
     this.store.insertEpisode({
       session_id: this.sessionId,
       kind: "turn_reflection",
-      fail_cmd: "turn_error",
+      fail_cmd: trigger,
       fail_excerpt: lines.join("\n"),
       edited_files: Array.from(this.editedFiles),
       pass_cmd: "agent_end",
     });
+    this.sessionHadMemoryWrite = true;
+    return true;
   }
 }

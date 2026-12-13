@@ -42,6 +42,7 @@ export interface Episode {
   fail_cmd: string;
   fail_excerpt: string;
   edited_files: string[];
+  diff_excerpt: string;
   pass_cmd: string;
   distilled: number;
   created_at: number;
@@ -64,6 +65,7 @@ export interface InsertEpisodeInput {
   fail_cmd: string;
   fail_excerpt: string;
   edited_files: string[];
+  diff_excerpt?: string;
   pass_cmd: string;
 }
 
@@ -101,6 +103,7 @@ interface RawEpisodeRow {
   fail_cmd: string;
   fail_excerpt: string;
   edited_files: string;
+  diff_excerpt: string | null;
   pass_cmd: string;
   distilled: number;
   created_at: number;
@@ -217,6 +220,7 @@ function toEpisode(row: RawEpisodeRow): Episode {
   return {
     ...row,
     kind: row.kind ?? "causal",
+    diff_excerpt: row.diff_excerpt ?? "",
     edited_files: parseJsonArray(row.edited_files),
   };
 }
@@ -267,6 +271,7 @@ export class MetisStore {
         fail_cmd        TEXT NOT NULL,
         fail_excerpt    TEXT NOT NULL,
         edited_files    TEXT NOT NULL,
+        diff_excerpt    TEXT DEFAULT '',
         pass_cmd        TEXT NOT NULL,
         distilled       INTEGER DEFAULT 0,
         created_at      INTEGER NOT NULL
@@ -307,6 +312,7 @@ export class MetisStore {
     this.ensureColumn("rules", "superseded_by", "TEXT");
     this.ensureColumn("rules", "archive_reason", "TEXT");
     this.ensureColumn("episodes", "kind", "TEXT DEFAULT 'causal'");
+    this.ensureColumn("episodes", "diff_excerpt", "TEXT DEFAULT ''");
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -649,15 +655,18 @@ export class MetisStore {
     const failExcerpt = scanAndRedact(input.fail_excerpt)
       .sanitized.trim()
       .slice(-this.config.store.maxExcerptChars);
+    const diffExcerpt = scanAndRedact(input.diff_excerpt ?? "")
+      .sanitized.trim()
+      .slice(0, 1000);
     const passCmd = scanAndRedact(input.pass_cmd).sanitized.trim();
     const editedFiles = JSON.stringify(input.edited_files);
 
     this.db
       .prepare(
-        `INSERT INTO episodes (id, session_id, kind, fail_cmd, fail_excerpt, edited_files, pass_cmd, distilled, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+        `INSERT INTO episodes (id, session_id, kind, fail_cmd, fail_excerpt, edited_files, diff_excerpt, pass_cmd, distilled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
       )
-      .run(id, input.session_id, kind, failCmd, failExcerpt, editedFiles, passCmd, now);
+      .run(id, input.session_id, kind, failCmd, failExcerpt, editedFiles, diffExcerpt, passCmd, now);
 
     const row = this.db
       .prepare(`SELECT * FROM episodes WHERE id = ?`)
