@@ -1,4 +1,7 @@
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { loadMetisConfig } from "./config.ts";
 import {
   acquireLock,
@@ -27,6 +30,18 @@ function parseArgs(argv: string[]): { dbPath: string; cwd: string; lockPath: str
   return { dbPath, cwd, lockPath };
 }
 
+function resolvePiBin(configured: string | null): string {
+  if (configured) return configured;
+  const pathDirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, "pi");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  const localBin = path.join(os.homedir(), ".local", "bin", "pi");
+  if (fs.existsSync(localBin)) return localBin;
+  return "pi";
+}
+
 function main(): void {
   const { dbPath, cwd, lockPath } = parseArgs(process.argv.slice(2));
   const config = loadMetisConfig(cwd);
@@ -43,12 +58,17 @@ function main(): void {
 
     const existingRules = store.listActiveRules(0);
     const prompt = buildDistillationPrompt(episodes, existingRules);
-    const piArgs = ["-p", prompt];
+    const piArgs = ["--no-session"];
+    if (config.distiller.provider) {
+      piArgs.push("--provider", config.distiller.provider);
+    }
     if (config.distiller.model) {
       piArgs.push("--model", config.distiller.model);
     }
+    piArgs.push("-p", prompt);
 
-    const stdout = execFileSync("pi", piArgs, {
+    const piBin = resolvePiBin(config.distiller.piBin);
+    const stdout = execFileSync(piBin, piArgs, {
       cwd,
       encoding: "utf-8",
       timeout: config.distiller.timeoutMs,
