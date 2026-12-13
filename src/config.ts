@@ -248,3 +248,25 @@ export function loadMetisConfig(cwd: string): MetisConfig {
 
   return config;
 }
+
+export function saveGlobalDistillerModel(
+  provider: string | null,
+  model: string | null
+): string {
+  const metisHome = process.env.PI_METIS_HOME || path.join(os.homedir(), ".pi", "metis");
+  const configPath = path.join(metisHome, "config.json");
+  fs.mkdirSync(metisHome, { recursive: true });
+  const existing = readJsonSafe(configPath);
+  const existingDistiller =
+    existing.distiller && typeof existing.distiller === "object" && !Array.isArray(existing.distiller)
+      ? (existing.distiller as Record<string, unknown>)
+      : {};
+
+  existing.distiller = {
+    ...existingDistiller,
+    provider,
+    model,
+  };
+  fs.writeFileSync(configPath, JSON.stringify(existing, null, 2) + "\n", "utf-8");
+  return configPath;
+}

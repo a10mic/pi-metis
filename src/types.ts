@@ -40,6 +40,10 @@ export interface ExtensionUI {
 export interface ExtensionContext {
   cwd?: string;
   sessionId?: string;
+  model?: {
+    provider?: string;
+    id?: string;
+  };
   ui?: ExtensionUI;
 }
 

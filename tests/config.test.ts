@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { classifyCommand } from "../src/classifier.ts";
-import { DEFAULT_CONFIG, loadMetisConfig } from "../src/config.ts";
+import { DEFAULT_CONFIG, loadMetisConfig, saveGlobalDistillerModel } from "../src/config.ts";
 
 const tempDirs: string[] = [];
 
@@ -57,5 +57,22 @@ describe("loadMetisConfig", () => {
 
     expect(classifyCommand("just verify", cfg).family).toBe("test");
     expect(classifyCommand("bat README.md", cfg).family).toBe("inspect");
+  });
+
+  it("persists distiller provider and model to global config.json", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "metis-save-cfg-"));
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "metis-save-proj-"));
+    tempDirs.push(home, repo);
+    process.env.PI_METIS_HOME = home;
+
+    saveGlobalDistillerModel("openrouter", "openrouter/free");
+    const cfg = loadMetisConfig(repo);
+    expect(cfg.distiller.provider).toBe("openrouter");
+    expect(cfg.distiller.model).toBe("openrouter/free");
+
+    saveGlobalDistillerModel(null, null);
+    const resetCfg = loadMetisConfig(repo);
+    expect(resetCfg.distiller.provider).toBeNull();
+    expect(resetCfg.distiller.model).toBeNull();
   });
 });
