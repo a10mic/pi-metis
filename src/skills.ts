@@ -5,11 +5,15 @@ import { scanAndRedact } from "./secrets.ts";
 
 export const MAX_SKILL_CHARS = 15_000;
 
+export type SkillStatus = "active" | "stale";
+
 export interface MetisSkill {
   name: string;
   description: string;
   verify_cmd: string | null;
   git_sha: string;
+  watched_files: string[];
+  status: SkillStatus;
   confidence: number;
   body: string;
   filePath: string;
@@ -50,9 +54,26 @@ function serializeSkill(skill: Omit<MetisSkill, "filePath">): string {
     lines.push(`verify_cmd: ${skill.verify_cmd}`);
   }
   lines.push(`git_sha: ${skill.git_sha}`);
+  if (skill.watched_files.length > 0) {
+    lines.push(`watched_files: ${JSON.stringify(skill.watched_files)}`);
+  }
+  lines.push(`status: ${skill.status}`);
   lines.push(`confidence: ${skill.confidence.toFixed(2)}`);
   lines.push("---", "", skill.body.trim(), "");
   return lines.join("\n").slice(0, MAX_SKILL_CHARS);
+}
+
+function parseWatchedFiles(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
 }
 
 export class SkillStore {
@@ -87,11 +108,14 @@ export class SkillStore {
     const raw = fs.readFileSync(filePath, "utf-8");
     const { meta, body } = parseFrontmatter(raw);
     const parsedConf = Number(meta.confidence ?? "0.6");
+    const status: SkillStatus = meta.status === "stale" ? "stale" : "active";
     return {
       name: meta.name || slug,
       description: meta.description || "",
       verify_cmd: meta.verify_cmd || null,
       git_sha: meta.git_sha || "none",
+      watched_files: parseWatchedFiles(meta.watched_files),
+      status,
       confidence: Number.isFinite(parsedConf) ? parsedConf : 0.6,
       body,
       filePath,
@@ -103,6 +127,7 @@ export class SkillStore {
     description: string;
     content: string;
     verify_cmd?: string | null;
+    watched_files?: string[];
     git_sha: string;
   }): MetisSkill {
     const slug = sanitizeSlug(input.name);
@@ -121,6 +146,8 @@ export class SkillStore {
       description: cleanDesc,
       verify_cmd: cleanVerify,
       git_sha: input.git_sha,
+      watched_files: input.watched_files ?? [],
+      status: "active",
       confidence: 0.6,
       body: cleanBody,
     });
@@ -151,6 +178,8 @@ export class SkillStore {
       description: existing.description,
       verify_cmd: existing.verify_cmd,
       git_sha: gitSha,
+      watched_files: existing.watched_files,
+      status: "active",
       confidence: existing.confidence,
       body: updatedBody,
     });
@@ -159,7 +188,26 @@ export class SkillStore {
     return this.getSkill(existing.name);
   }
 
-  verifySkill(name: string, repoRoot: string): { passed: boolean; output: string; skill: MetisSkill | null } {
+  markSkillsStale(names: string[]): number {
+    let changed = 0;
+    for (const name of names) {
+      const existing = this.getSkill(name);
+      if (!existing || existing.status === "stale") continue;
+      const serialized = serializeSkill({
+        ...existing,
+        status: "stale",
+      });
+      fs.writeFileSync(existing.filePath, serialized, "utf-8");
+      changed += 1;
+    }
+    return changed;
+  }
+
+  verifySkill(
+    name: string,
+    repoRoot: string,
+    headSha?: string
+  ): { passed: boolean; output: string; skill: MetisSkill | null } {
     const existing = this.getSkill(name);
     if (!existing) {
       return { passed: false, output: `Skill not found: ${name}`, skill: null };
@@ -195,7 +243,9 @@ export class SkillStore {
       name: existing.name,
       description: existing.description,
       verify_cmd: existing.verify_cmd,
-      git_sha: existing.git_sha,
+      git_sha: passed && headSha ? headSha : existing.git_sha,
+      watched_files: existing.watched_files,
+      status: passed ? "active" : existing.status,
       confidence: nextConf,
       body: existing.body,
     });
