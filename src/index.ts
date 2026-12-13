@@ -581,8 +581,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
 
   pi.registerCommand("metis", {
     description:
-      "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | export | skills | apply-skill <name> | model [auto|provider/model])",
-    handler: (args, ctx) => {
+      "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | export | skills | apply-skill <name> | model [auto|provider model])",
+    handler: async (args, ctx) => {
       const rawArgs = (args || "status").trim();
       const [subRaw, ...rest] = rawArgs.split(/\s+/);
       const sub = subRaw.toLowerCase();
@@ -630,6 +630,45 @@ export default function metisExtension(pi: ExtensionAPI): void {
 
       if (sub === "model") {
         if (rest.length === 0) {
+          const models =
+            ctx.modelRegistry?.getAvailable?.() ?? ctx.modelRegistry?.getAll?.() ?? [];
+          if (ctx.ui?.select && models.length > 0) {
+            const autoLabel = `auto (use running Pi model${lastModel?.id ? `: ${lastModel.id}` : ""})`;
+            const labelMap = new Map<string, { provider: string | null; id: string | null }>();
+            labelMap.set(autoLabel, { provider: null, id: null });
+
+            const options = [autoLabel];
+            for (const m of models) {
+              const label = `${m.provider} — ${m.id}`;
+              if (!labelMap.has(label)) {
+                labelMap.set(label, { provider: m.provider, id: m.id });
+                options.push(label);
+              }
+            }
+
+            const currentLabel = cfg.distiller.model
+              ? `${cfg.distiller.provider ? `${cfg.distiller.provider}/` : ""}${cfg.distiller.model}`
+              : "auto";
+            const picked = await ctx.ui.select(
+              `Select Metis Distiller Model (current: ${currentLabel})`,
+              options
+            );
+            if (!picked) return;
+
+            const entry = labelMap.get(picked);
+            if (!entry) return;
+            cfg.distiller.provider = entry.provider;
+            cfg.distiller.model = entry.id;
+            const savedPath = saveGlobalDistillerModel(entry.provider, entry.id);
+            ctx.ui.notify?.(
+              entry.id
+                ? `Distiller model set to ${entry.provider}/${entry.id} (saved to ${savedPath}).`
+                : `Distiller model reset to auto (saved to ${savedPath}).`,
+              "info"
+            );
+            return;
+          }
+
           const active = cfg.distiller.model
             ? `${cfg.distiller.provider ? `${cfg.distiller.provider}/` : ""}${cfg.distiller.model}`
             : `auto (running Pi model${lastModel?.id ? `: ${lastModel.provider ? `${lastModel.provider}/` : ""}${lastModel.id}` : ""})`;

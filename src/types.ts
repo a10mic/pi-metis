@@ -35,6 +35,18 @@ export interface AgentEndEvent {
 export interface ExtensionUI {
   notify?(message: string, level?: "info" | "warning" | "error"): void;
   setStatus?(id: string, text: string | undefined): void;
+  select?(title: string, options: string[]): Promise<string | undefined>;
+}
+
+export interface ModelInfo {
+  provider: string;
+  id: string;
+  name?: string;
+}
+
+export interface ModelRegistry {
+  getAvailable?(): ModelInfo[];
+  getAll?(): ModelInfo[];
 }
 
 export interface ExtensionContext {
@@ -44,6 +56,7 @@ export interface ExtensionContext {
     provider?: string;
     id?: string;
   };
+  modelRegistry?: ModelRegistry;
   ui?: ExtensionUI;
 }
 

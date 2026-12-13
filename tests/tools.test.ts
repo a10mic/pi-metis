@@ -8,6 +8,7 @@ import type { ExtensionAPI, RegisteredTool } from "../src/types.ts";
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  delete process.env.PI_METIS_HOME;
   delete process.env.PI_METIS_DB_PATH;
   delete process.env.PI_METIS_GLOBAL_DB_PATH;
   delete process.env.PI_METIS_SKILLS_DIR;
@@ -20,6 +21,7 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
   it("allows the central LLM to remember, recall, and forget rules", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "metis-tools-"));
     tempDirs.push(dir);
+    process.env.PI_METIS_HOME = dir;
     process.env.PI_METIS_DB_PATH = path.join(dir, "metis.sqlite");
     process.env.PI_METIS_GLOBAL_DB_PATH = path.join(dir, "global.sqlite");
     process.env.PI_METIS_SKILLS_DIR = path.join(dir, "skills");
@@ -83,12 +85,36 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
 
     // Export snapshot via /metis export
     let notified = "";
-    commands.get("metis")!("export", {
+    await commands.get("metis")!("export", {
       cwd: dir,
       ui: { notify: (m: string) => (notified = m) },
     });
     expect(notified).toContain(".MEMORY.md");
     expect(fs.existsSync(path.join(dir, "metis.MEMORY.md"))).toBe(true);
+
+    // Interactive model picker via /metis model
+    let selectOptions: string[] = [];
+    await commands.get("metis")!("model", {
+      cwd: dir,
+      modelRegistry: {
+        getAvailable: () => [
+          { provider: "openrouter", id: "openrouter/free" },
+          { provider: "anthropic", id: "claude-haiku" },
+        ],
+      },
+      ui: {
+        select: async (_title: string, opts: string[]) => {
+          selectOptions = opts;
+          return "openrouter — openrouter/free";
+        },
+        notify: (m: string) => (notified = m),
+      },
+    });
+    expect(selectOptions).toContain("openrouter — openrouter/free");
+    expect(notified).toContain("openrouter/openrouter/free");
+    const savedCfg = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf-8"));
+    expect(savedCfg.distiller.provider).toBe("openrouter");
+    expect(savedCfg.distiller.model).toBe("openrouter/free");
 
     const recallRes = await tools.get("metis_recall")!.execute(
       "call-2",
