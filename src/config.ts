@@ -23,6 +23,7 @@ export interface MetisConfig {
     helpedDelta: number;
   };
   distiller: {
+    mode: "auto" | "on-demand";
     lockTtlMs: number;
     batchLimit: number;
     timeoutMs: number;
@@ -53,6 +54,7 @@ export const DEFAULT_CONFIG: MetisConfig = {
     helpedDelta: 0.05,
   },
   distiller: {
+    mode: "auto",
     lockTtlMs: 5 * 60 * 1000,
     batchLimit: 10,
     timeoutMs: 60_000,
@@ -110,6 +112,9 @@ export function loadMetisConfig(cwd: string): MetisConfig {
   let config = mergeMetisConfig(DEFAULT_CONFIG, globalCfg);
   config = mergeMetisConfig(config, projectCfg);
 
+  if (process.env.PI_METIS_DISTILL_MODE === "on-demand" || process.env.PI_METIS_DISTILL_MODE === "auto") {
+    config.distiller.mode = process.env.PI_METIS_DISTILL_MODE;
+  }
   if (process.env.PI_METIS_DISTILL_PROVIDER) {
     config.distiller.provider = process.env.PI_METIS_DISTILL_PROVIDER;
   }

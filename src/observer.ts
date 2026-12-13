@@ -48,6 +48,7 @@ export class Observer {
   private turnPassed = false;
   private turnHadAnyError = false;
   private causalRecordedInTurn = false;
+  private savedInTurn = false;
   private injectedRuleIdsInTurn: string[] = [];
 
   private readonly store: MetisStore;
@@ -73,6 +74,14 @@ export class Observer {
         this.injectedRuleIdsInTurn.push(id);
       }
     }
+  }
+
+  markSavedInTurn(): void {
+    this.savedInTurn = true;
+  }
+
+  wasSavedInTurn(): boolean {
+    return this.savedInTurn;
   }
 
   getActiveFiles(): string[] {
@@ -171,7 +180,13 @@ export class Observer {
       }
     }
 
-    if (!aborted && !this.causalRecordedInTurn && Array.isArray(messages) && messages.length > 0) {
+    if (
+      !aborted &&
+      !this.causalRecordedInTurn &&
+      !this.savedInTurn &&
+      Array.isArray(messages) &&
+      messages.length > 0
+    ) {
       this.maybeCaptureTurnReflection(messages);
     }
 
@@ -179,35 +194,29 @@ export class Observer {
     this.turnPassed = false;
     this.turnHadAnyError = false;
     this.causalRecordedInTurn = false;
+    this.savedInTurn = false;
     this.injectedRuleIdsInTurn = [];
   }
 
   private maybeCaptureTurnReflection(messages: unknown[]): void {
+    if (!this.turnHadAnyError) return;
     const recent = messages.slice(-6);
     const lines: string[] = [];
-    let hasUserCorrectionOrDirective = false;
 
     for (const msg of recent) {
       if (!msg || typeof msg !== "object") continue;
       const role = "role" in msg && typeof msg.role === "string" ? msg.role : "unknown";
       const content = "content" in msg ? extractTextContent(msg.content) : "";
       if (!content.trim()) continue;
-      if (
-        role === "user" &&
-        /\b(no,|wrong|don'?t|never|always|instead|prefer|remember|stop doing)\b/i.test(content)
-      ) {
-        hasUserCorrectionOrDirective = true;
-      }
       lines.push(`[${role}] ${content.trim().slice(0, 400)}`);
     }
 
     if (lines.length === 0) return;
-    if (!this.turnHadAnyError && !hasUserCorrectionOrDirective) return;
 
     this.store.insertEpisode({
       session_id: this.sessionId,
       kind: "turn_reflection",
-      fail_cmd: hasUserCorrectionOrDirective ? "user_correction" : "turn_error",
+      fail_cmd: "turn_error",
       fail_excerpt: lines.join("\n"),
       edited_files: Array.from(this.editedFiles),
       pass_cmd: "agent_end",

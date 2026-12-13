@@ -169,9 +169,10 @@ export default function metisExtension(pi: ExtensionAPI): void {
   pi.on("agent_end", (event, ctx) => {
     try {
       const { store: s, observer: obs, config: cfg } = ensureInitialized(ctx);
+      const alreadySaved = obs.wasSavedInTurn();
       obs.onAgentEnd(Boolean(event.aborted), event.messages);
       updateStatusline(ctx);
-      if (!paused) {
+      if (!paused && cfg.distiller.mode === "auto" && !alreadySaved) {
         maybeSpawnDistiller(
           s,
           s.dbPath,
@@ -195,7 +196,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => {
     try {
       if (store) {
-        if (!paused) {
+        if (!paused && config?.distiller.mode !== "on-demand") {
           maybeSpawnDistiller(
             store,
             store.dbPath,
@@ -255,7 +256,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
       ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { store: s, globalStore: gs } = ensureInitialized(ctx);
+      const { store: s, globalStore: gs, observer: obs } = ensureInitialized(ctx);
+      obs.markSavedInTurn();
       const isGlobal = params.tier === "global";
       const target = isGlobal ? gs : s;
       const headSha = isGlobal ? "none" : getHeadSha(repoRoot);
@@ -329,7 +331,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
       include_stale: Type.Optional(Type.Boolean({ description: "Include stale rules needing verification" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { store: s, globalStore: gs } = ensureInitialized(ctx);
+      const { store: s, globalStore: gs, observer: obs } = ensureInitialized(ctx);
+      obs.markSavedInTurn();
       const hits = recallRules(
         s,
         params.query,
@@ -351,6 +354,39 @@ export default function metisExtension(pi: ExtensionAPI): void {
     },
   });
 
+  pi.registerTool({
+    name: "metis_distill",
+    label: "Distill Pending Episodes",
+    description:
+      "Trigger background distillation of pending fail->edit->pass or error episodes into reusable rules/skills when needed.",
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+      const { store: s, config: cfg } = ensureInitialized(ctx);
+      const pending = s.listPendingEpisodes(1);
+      if (pending.length === 0) {
+        return { content: [{ type: "text", text: "No pending episodes to distill." }] };
+      }
+      const spawned = maybeSpawnDistiller(
+        s,
+        s.dbPath,
+        repoRoot,
+        defaultLockPath(repoRoot),
+        cfg,
+        ctx.model ?? lastModel
+      );
+      return {
+        content: [
+          {
+            type: "text",
+            text: spawned
+              ? "Started background distillation for pending episodes."
+              : "Distillation worker is already running.",
+          },
+        ],
+      };
+    },
+  });
+
   pi.registerTool<{ id: string; reason?: string }>({
     name: "metis_forget",
     label: "Forget Rule",
@@ -360,7 +396,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
       reason: Type.Optional(Type.String({ description: "Optional reason for archiving" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { store: s, globalStore: gs } = ensureInitialized(ctx);
+      const { store: s, globalStore: gs, observer: obs } = ensureInitialized(ctx);
+      obs.markSavedInTurn();
       const projectMatch = s
         .listAllRules()
         .find((r) => r.id === params.id || r.id.startsWith(params.id));
@@ -424,7 +461,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
       new_text: Type.Optional(Type.String({ description: "Replacement or appended text (for 'patch')" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { skillStore: sk, globalSkillStore: gsk } = ensureInitialized(ctx);
+      const { skillStore: sk, globalSkillStore: gsk, observer: obs } = ensureInitialized(ctx);
 
       if (params.action === "list") {
         const projectList = sk.listSkills().map((item) => ({ item, isGlobal: false }));
@@ -473,6 +510,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (params.action === "create") {
+        obs.markSavedInTurn();
         const isGlobal = params.tier === "global";
         const watched = isGlobal ? [] : (params.watched_files ?? []);
         const created = (isGlobal ? gsk : sk).createSkill({
@@ -495,6 +533,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (params.action === "patch") {
+        obs.markSavedInTurn();
         const isGlobal = targetStore === gsk;
         const patched = targetStore.patchSkill(
           params.name,
@@ -580,6 +619,39 @@ export default function metisExtension(pi: ExtensionAPI): void {
         )
         .join("\n");
       return { content: [{ type: "text", text }] };
+    },
+  });
+
+  pi.registerTool({
+    name: "metis_distill",
+    label: "Distill Pending Episodes",
+    description:
+      "Trigger background distillation of pending fail->edit->pass or error episodes into reusable rules/skills when needed.",
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+      const { store: s, config: cfg } = ensureInitialized(ctx);
+      const pending = s.listPendingEpisodes(1);
+      if (pending.length === 0) {
+        return { content: [{ type: "text", text: "No pending episodes to distill." }] };
+      }
+      const spawned = maybeSpawnDistiller(
+        s,
+        s.dbPath,
+        repoRoot,
+        defaultLockPath(repoRoot),
+        cfg,
+        ctx.model ?? lastModel
+      );
+      return {
+        content: [
+          {
+            type: "text",
+            text: spawned
+              ? "Started background distillation for pending episodes."
+              : "Distillation worker is already running.",
+          },
+        ],
+      };
     },
   });
 

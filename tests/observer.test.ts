@@ -67,20 +67,31 @@ describe("Observer", () => {
     store.close();
   });
 
-  it("captures turn_reflection episodes on user corrections without bash failures", () => {
+  it("captures turn_reflection on turn errors unless savedInTurn is set", () => {
     const store = new MetisStore(":memory:");
     const obs = new Observer(store, "sess-3", "/repo");
 
+    // If LLM already saved in this turn, skip redundant turn_reflection
+    obs.onToolResult({ toolName: "bash", input: { command: "just ci" }, isError: true });
+    obs.markSavedInTurn();
     obs.onAgentEnd(false, [
-      { role: "user", content: "No, always use pnpm instead of npm in this repo." },
-      { role: "assistant", content: "Got it, I will use pnpm going forward." },
+      { role: "user", content: "Fix the build" },
+      { role: "assistant", content: "Saved rule and fixed." },
+    ]);
+    expect(store.listPendingEpisodes()).toHaveLength(0);
+
+    // Unsaved turn with an error -> captures turn_reflection
+    obs.onToolResult({ toolName: "bash", input: { command: "just ci" }, isError: true });
+    obs.onAgentEnd(false, [
+      { role: "user", content: "Why did just ci fail?" },
+      { role: "assistant", content: "Missing env var FOO=1" },
     ]);
 
     const pending = store.listPendingEpisodes();
     expect(pending).toHaveLength(1);
     expect(pending[0].kind).toBe("turn_reflection");
-    expect(pending[0].fail_cmd).toBe("user_correction");
-    expect(pending[0].fail_excerpt).toContain("pnpm");
+    expect(pending[0].fail_cmd).toBe("turn_error");
+    expect(pending[0].fail_excerpt).toContain("FOO=1");
     store.close();
   });
 });

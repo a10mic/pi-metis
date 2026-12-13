@@ -52,6 +52,8 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
     expect(tools.has("metis_forget")).toBe(true);
     expect(tools.has("metis_verify_rule")).toBe(true);
     expect(tools.has("metis_skill_manage")).toBe(true);
+    expect(tools.has("metis_session_search")).toBe(true);
+    expect(tools.has("metis_distill")).toBe(true);
 
     const rememberRes = await tools.get("metis_remember")!.execute(
       "call-1",
@@ -209,6 +211,15 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
     );
     expect(listSkillsRes.content[0].text).toContain("lint-check");
     expect(listSkillsRes.content[0].text).toContain("git-rebase (global");
+
+    const distillRes = await tools.get("metis_distill")!.execute(
+      "call-10",
+      {},
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(distillRes.content[0].text).toContain("No pending episodes");
 
     // Clean shutdown
     for (const h of handlers.get("session_shutdown") ?? []) {
