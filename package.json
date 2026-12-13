@@ -14,10 +14,11 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {
-    "@sinclair/typebox": "^0.34.0"
+  "peerDependencies": {
+    "@sinclair/typebox": "*"
   },
   "devDependencies": {
+    "@sinclair/typebox": "^0.34.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"
