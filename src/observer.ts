@@ -1,5 +1,4 @@
 import path from "node:path";
-import { classifyCommand, isStrongVerifier, type VerifierFamily } from "./classifier.ts";
 import { DEFAULT_CONFIG, type MetisConfig } from "./config.ts";
 import type { MetisStore } from "./store.ts";
 import type { ToolResultEvent } from "./types.ts";
@@ -8,7 +7,6 @@ type ObserverState = "IDLE" | "FAILING" | "PATCHING";
 
 interface FailingRecord {
   command: string;
-  family: VerifierFamily;
   signature: string;
   excerpt: string;
 }
@@ -33,13 +31,21 @@ function toRelativePath(filePath: string, repoRoot: string): string {
   return rel.startsWith("..") ? filePath : rel;
 }
 
+function commandSignature(rawCmd: string): string {
+  const tokens = rawCmd
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) && !t.startsWith("-"));
+  return tokens.slice(0, 2).join(" ") || rawCmd.trim();
+}
+
 export class Observer {
   private state: ObserverState = "IDLE";
   private failing: FailingRecord | null = null;
   private editedFiles = new Set<string>();
   private activeFiles = new Set<string>();
-  private turnVerifierFailures = new Map<VerifierFamily, number>();
-  private turnVerifierPassed = false;
+  private turnFailures = new Map<string, number>();
+  private turnPassed = false;
   private turnHadAnyError = false;
   private causalRecordedInTurn = false;
   private injectedRuleIdsInTurn: string[] = [];
@@ -106,9 +112,7 @@ export class Observer {
       "";
     if (!command.trim()) return;
 
-    const { family, signature } = classifyCommand(command, this.config);
-    if (family === "inspect") return;
-
+    const sig = commandSignature(command);
     const aborted =
       event.details?.aborted === true ||
       event.details?.cancelled === true ||
@@ -118,47 +122,38 @@ export class Observer {
       if (aborted) return;
       this.turnHadAnyError = true;
       const excerpt = extractTextContent(event.content).slice(-this.config.store.maxExcerptChars);
-      this.turnVerifierFailures.set(family, (this.turnVerifierFailures.get(family) ?? 0) + 1);
+      this.turnFailures.set(sig, (this.turnFailures.get(sig) ?? 0) + 1);
       this.state = "FAILING";
-      this.failing = { command, family, signature, excerpt };
+      this.failing = { command, signature: sig, excerpt };
       this.editedFiles.clear();
       return;
     }
 
-    // Command succeeded (exit 0)
-    if (isStrongVerifier(family)) {
-      this.turnVerifierPassed = true;
-      this.turnVerifierFailures.delete(family);
-    }
+    // Command succeeded (exit 0) — let the distiller LLM judge root cause & reusability
+    this.turnPassed = true;
+    this.turnFailures.delete(sig);
 
     if (this.state === "PATCHING" && this.failing) {
-      const matchesFix =
-        isStrongVerifier(family) ||
-        (signature.length > 0 && signature === this.failing.signature);
-
-      if (matchesFix) {
-        this.store.insertEpisode({
-          session_id: this.sessionId,
-          kind: "causal",
-          fail_cmd: this.failing.command,
-          fail_excerpt: this.failing.excerpt,
-          edited_files: Array.from(this.editedFiles),
-          pass_cmd: command,
-        });
-        this.causalRecordedInTurn = true;
-        this.turnVerifierPassed = true;
-        this.turnVerifierFailures.delete(this.failing.family);
-        this.state = "IDLE";
-        this.failing = null;
-        this.editedFiles.clear();
-      }
+      this.store.insertEpisode({
+        session_id: this.sessionId,
+        kind: "causal",
+        fail_cmd: this.failing.command,
+        fail_excerpt: this.failing.excerpt,
+        edited_files: Array.from(this.editedFiles),
+        pass_cmd: command,
+      });
+      this.causalRecordedInTurn = true;
+      this.turnFailures.delete(this.failing.signature);
+      this.state = "IDLE";
+      this.failing = null;
+      this.editedFiles.clear();
     }
   }
 
   onAgentEnd(aborted = false, messages?: unknown[]): void {
     if (!aborted && this.injectedRuleIdsInTurn.length > 0) {
       let hasRepeatedUnresolvedFailure = false;
-      for (const count of this.turnVerifierFailures.values()) {
+      for (const count of this.turnFailures.values()) {
         if (count >= this.config.observer.unresolvedFailureThreshold) {
           hasRepeatedUnresolvedFailure = true;
           break;
@@ -169,7 +164,7 @@ export class Observer {
         for (const id of this.injectedRuleIdsInTurn) {
           this.store.adjustConfidence(id, this.config.observer.penaltyDelta, 0, 1);
         }
-      } else if (this.turnVerifierPassed) {
+      } else if (this.turnPassed) {
         for (const id of this.injectedRuleIdsInTurn) {
           this.store.adjustConfidence(id, this.config.observer.helpedDelta, 1, 0);
         }
@@ -180,8 +175,8 @@ export class Observer {
       this.maybeCaptureTurnReflection(messages);
     }
 
-    this.turnVerifierFailures.clear();
-    this.turnVerifierPassed = false;
+    this.turnFailures.clear();
+    this.turnPassed = false;
     this.turnHadAnyError = false;
     this.causalRecordedInTurn = false;
     this.injectedRuleIdsInTurn = [];

@@ -102,7 +102,7 @@ function hasBlobHashDrift(
 export function refreshStaleness(
   store: MetisStore,
   repoRoot: string,
-  config: MetisConfig = DEFAULT_CONFIG,
+  _config: MetisConfig = DEFAULT_CONFIG,
   skillStore?: SkillStore
 ): { checked: number; markedStale: number; skillsMarkedStale: number } {
   const activeRules = store.listActiveRules(0);
@@ -115,7 +115,6 @@ export function refreshStaleness(
   }
 
   const headSha = getHeadSha(repoRoot);
-  const lockfiles = new Set(config.injector.lockfiles);
   const dirtyFiles = headSha === "none" ? new Set<string>() : getDirtyFiles(repoRoot);
   const diffCache = new Map<string, Set<string>>();
   const hashCache = new Map<string, string>();
@@ -133,21 +132,16 @@ export function refreshStaleness(
   const staleIds: string[] = [];
   for (const rule of activeRules) {
     const hasHashes = Object.keys(rule.file_hashes).length > 0;
-    if (hasHashes && hasBlobHashDrift(repoRoot, rule.file_hashes, hashCache)) {
-      staleIds.push(rule.id);
+    if (hasHashes) {
+      if (hasBlobHashDrift(repoRoot, rule.file_hashes, hashCache)) {
+        staleIds.push(rule.id);
+      }
       continue;
     }
 
+    if (rule.watched_files.length === 0) continue;
     const combined = getCombinedChanges(rule.git_sha);
-    if (combined.size === 0) continue;
-
-    const lockfileChanged = Array.from(combined).some((f) =>
-      lockfiles.has(f.split("/").pop() ?? f)
-    );
-    const watchedChanged =
-      !hasHashes && rule.watched_files.some((wf) => combined.has(wf));
-
-    if (lockfileChanged || watchedChanged) {
+    if (rule.watched_files.some((wf) => combined.has(wf))) {
       staleIds.push(rule.id);
     }
   }
@@ -155,21 +149,16 @@ export function refreshStaleness(
   const staleSkillNames: string[] = [];
   for (const skill of activeSkills) {
     const hasHashes = Object.keys(skill.file_hashes).length > 0;
-    if (hasHashes && hasBlobHashDrift(repoRoot, skill.file_hashes, hashCache)) {
-      staleSkillNames.push(skill.name);
+    if (hasHashes) {
+      if (hasBlobHashDrift(repoRoot, skill.file_hashes, hashCache)) {
+        staleSkillNames.push(skill.name);
+      }
       continue;
     }
 
+    if (skill.watched_files.length === 0) continue;
     const combined = getCombinedChanges(skill.git_sha);
-    if (combined.size === 0) continue;
-
-    const lockfileChanged = Array.from(combined).some((f) =>
-      lockfiles.has(f.split("/").pop() ?? f)
-    );
-    const watchedChanged =
-      !hasHashes && skill.watched_files.some((wf) => combined.has(wf));
-
-    if (lockfileChanged || watchedChanged) {
+    if (skill.watched_files.some((wf) => combined.has(wf))) {
       staleSkillNames.push(skill.name);
     }
   }

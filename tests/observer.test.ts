@@ -9,7 +9,7 @@ describe("Observer", () => {
 
     obs.onToolResult({
       toolName: "bash",
-      input: { command: "npm test" },
+      input: { command: "just ci" },
       isError: true,
       content: [{ type: "text", text: "AssertionError: expected 1 to equal 2" }],
     });
@@ -22,19 +22,10 @@ describe("Observer", () => {
     });
     expect(obs.getState()).toBe("PATCHING");
 
-    // Inspection command should not trigger VERIFIED_FIX
+    // Any subsequent passing command transitions to IDLE and lets the distiller LLM judge
     obs.onToolResult({
       toolName: "bash",
-      input: { command: "git status" },
-      isError: false,
-    });
-    expect(obs.getState()).toBe("PATCHING");
-    expect(store.listPendingEpisodes()).toHaveLength(0);
-
-    // Real verifier pass triggers episode
-    obs.onToolResult({
-      toolName: "bash",
-      input: { command: "npx vitest run src/math.test.ts" },
+      input: { command: "just ci" },
       isError: false,
     });
     expect(obs.getState()).toBe("IDLE");

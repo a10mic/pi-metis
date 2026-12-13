@@ -16,7 +16,6 @@ export interface MetisConfig {
     maxInjectedRules: number;
     maxInjectedChars: number;
     minConfidence: number;
-    lockfiles: string[];
   };
   observer: {
     unresolvedFailureThreshold: number;
@@ -30,15 +29,6 @@ export interface MetisConfig {
     provider: string | null;
     model: string | null;
     piBin: string | null;
-  };
-  classifier: {
-    inspectPrefixes: string[];
-    verifiers: {
-      test: string[];
-      typecheck: string[];
-      lint: string[];
-      build: string[];
-    };
   };
 }
 
@@ -56,17 +46,6 @@ export const DEFAULT_CONFIG: MetisConfig = {
     maxInjectedRules: 4,
     maxInjectedChars: 1200,
     minConfidence: 0.4,
-    lockfiles: [
-      "package-lock.json",
-      "pnpm-lock.yaml",
-      "yarn.lock",
-      "bun.lockb",
-      "bun.lock",
-      "Cargo.lock",
-      "uv.lock",
-      "poetry.lock",
-      "go.sum",
-    ],
   },
   observer: {
     unresolvedFailureThreshold: 2,
@@ -80,110 +59,6 @@ export const DEFAULT_CONFIG: MetisConfig = {
     provider: null,
     model: null,
     piBin: null,
-  },
-  classifier: {
-    inspectPrefixes: [
-      "ls",
-      "cat",
-      "head",
-      "tail",
-      "less",
-      "more",
-      "rg",
-      "grep",
-      "ag",
-      "fd",
-      "find",
-      "pwd",
-      "echo",
-      "printf",
-      "which",
-      "whereis",
-      "type",
-      "wc",
-      "stat",
-      "file",
-      "tree",
-      "env",
-      "printenv",
-      "whoami",
-      "date",
-      "git status",
-      "git diff",
-      "git log",
-      "git show",
-      "git branch",
-      "git rev-parse",
-      "git ls-files",
-      "git blame",
-    ],
-    verifiers: {
-      test: [
-        "vitest",
-        "jest",
-        "pytest",
-        "mocha",
-        "ava",
-        "tap",
-        "unittest",
-        "rspec",
-        "phpunit",
-        "cargo test",
-        "go test",
-        "dotnet test",
-        "bun test",
-        "node --test",
-        "npm test",
-        "npm run test",
-        "pnpm test",
-        "pnpm run test",
-        "yarn test",
-        "yarn run test",
-        "bun run test",
-      ],
-      typecheck: [
-        "tsc",
-        "pyright",
-        "mypy",
-        "vue-tsc",
-        "svelte-check",
-        "typecheck",
-        "type-check",
-        "check-types",
-        "cargo check",
-      ],
-      lint: [
-        "eslint",
-        "biome",
-        "ruff",
-        "flake8",
-        "pylint",
-        "clippy",
-        "rubocop",
-        "golangci-lint",
-        "oxlint",
-        "shellcheck",
-        "npm run lint",
-        "pnpm run lint",
-        "yarn run lint",
-        "bun run lint",
-      ],
-      build: [
-        "vite build",
-        "webpack",
-        "esbuild",
-        "rollup",
-        "tsup",
-        "cargo build",
-        "go build",
-        "gradle",
-        "mvn",
-        "npm run build",
-        "pnpm run build",
-        "yarn run build",
-        "bun run build",
-      ],
-    },
   },
 };
 
@@ -221,7 +96,6 @@ export function mergeMetisConfig(
     injector: mergeSection(base.injector, override.injector),
     observer: mergeSection(base.observer, override.observer),
     distiller: mergeSection(base.distiller, override.distiller),
-    classifier: mergeSection(base.classifier, override.classifier),
   };
 }
 
