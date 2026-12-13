@@ -6,7 +6,7 @@ Instead of appending unbounded markdown reflections, `pi-metis` treats learned r
 
 ## Features
 
-- **Causal Attribution (`observer.ts`):** Captures verified `fail -> edit -> pass` episodes from `tool_result` events, plus `turn_reflection` episodes on unsaved turn errors at `agent_end` (skipping redundant reflection/distillation when the LLM already saved memory in that turn).
+- **Causal Attribution (`observer.ts`):** Captures verified `fail -> edit -> pass` episodes (with secret-scanned `diff_excerpt` hunks) from `tool_result` events, plus `turn_reflection` episodes on unsaved turn errors, deterministic rework (`edit -> short reply -> edit`), and multi-turn `session_compact` / `session_shutdown` flushes (skipping redundant reflection/distillation when the LLM already saved memory).
 - **Two-Tier Memory (`store.ts`, `skills.ts`):** Per-project SQLite (`<project-hash>.sqlite`) and skills alongside `global.sqlite` and `skills/global/` for cross-project preferences and workflows.
 - **Central LLM Tools (`index.ts`):**
   - `metis_remember(content, scope_glob?, watched_files?, pinned?, tier?, replace_id?, reason?)` — save or refine rules, conventions, and standing preferences (`project` or `global`, preserving `superseded_by` history).
