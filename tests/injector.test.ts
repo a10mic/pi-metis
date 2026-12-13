@@ -10,6 +10,7 @@ import {
   refreshStaleness,
   selectRulesForTurn,
 } from "../src/injector.ts";
+import { SkillStore } from "../src/skills.ts";
 import { MetisStore } from "../src/store.ts";
 
 const tempDirs: string[] = [];
@@ -45,7 +46,11 @@ describe("injector", () => {
     expect(getHeadSha(repo)).toBe("none");
 
     const store = new MetisStore(":memory:");
-    expect(refreshStaleness(store, repo)).toEqual({ checked: 0, markedStale: 0 });
+    expect(refreshStaleness(store, repo)).toEqual({
+      checked: 0,
+      markedStale: 0,
+      skillsMarkedStale: 0,
+    });
 
     fs.writeFileSync(path.join(repo, "app.ts"), "export const x = 1;\n");
     execFileSync("git", ["add", "."], { cwd: repo });
@@ -60,13 +65,34 @@ describe("injector", () => {
       watched_files: ["app.ts"],
     });
 
+    const skillsDir = fs.mkdtempSync(path.join(os.tmpdir(), "metis-skill-stale-"));
+    tempDirs.push(skillsDir);
+    const skillStore = new SkillStore(skillsDir);
+    skillStore.createSkill({
+      name: "app-check",
+      description: "Verify app.ts",
+      content: "Run node check",
+      verify_cmd: "node -e 'process.exit(0)'",
+      watched_files: ["app.ts"],
+      git_sha: sha1,
+    });
+
     fs.writeFileSync(path.join(repo, "app.ts"), "export const x = 2;\n");
     execFileSync("git", ["add", "."], { cwd: repo });
     execFileSync("git", ["commit", "-m", "change app"], { cwd: repo, stdio: "ignore" });
+    const sha2 = getHeadSha(repo);
 
-    const res = refreshStaleness(store, repo);
+    const res = refreshStaleness(store, repo, undefined, skillStore);
     expect(res.markedStale).toBe(1);
+    expect(res.skillsMarkedStale).toBe(1);
     expect(store.getRuleById(rule.id)?.status).toBe("stale");
+    expect(skillStore.getSkill("app-check")?.status).toBe("stale");
+
+    // Verifying skill re-anchors it to sha2 and restores active status
+    const verifyRes = skillStore.verifySkill("app-check", repo, sha2);
+    expect(verifyRes.passed).toBe(true);
+    expect(verifyRes.skill?.status).toBe("active");
+    expect(verifyRes.skill?.git_sha).toBe(sha2);
     store.close();
   });
 

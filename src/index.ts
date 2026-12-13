@@ -71,8 +71,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => {
     try {
-      const { store: s, globalStore: gs, config: cfg } = ensureInitialized(ctx);
-      refreshStaleness(s, repoRoot, cfg);
+      const { store: s, globalStore: gs, skillStore: sk, config: cfg } = ensureInitialized(ctx);
+      refreshStaleness(s, repoRoot, cfg, sk);
       s.maybeAutoPrune();
       gs.maybeAutoPrune();
       updateStatusline(ctx);
@@ -104,7 +104,10 @@ export default function metisExtension(pi: ExtensionAPI): void {
         const skills = sk.listSkills().slice(0, 8);
         if (skills.length > 0) {
           const skillList = skills
-            .map((item) => `- ${item.name}: ${item.description}`)
+            .map(
+              (item) =>
+                `- ${item.name}${item.status === "stale" ? " [stale: run verify]" : ""}: ${item.description}`
+            )
             .join("\n");
           const skillBlock = `<metis_skills>\nUse metis_skill_manage(action="read", name="...") to load a procedure:\n${skillList}\n</metis_skills>`;
           fullContent = fullContent ? `${fullContent}\n\n${skillBlock}` : skillBlock;
@@ -429,7 +432,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
       }
 
       if (params.action === "verify") {
-        const res = sk.verifySkill(params.name, repoRoot);
+        const res = sk.verifySkill(params.name, repoRoot, getHeadSha(repoRoot));
         if (!res.skill) {
           return { content: [{ type: "text", text: res.output }] };
         }
