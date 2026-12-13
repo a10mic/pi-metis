@@ -9,6 +9,8 @@ const tempDirs: string[] = [];
 
 afterEach(() => {
   delete process.env.PI_METIS_DB_PATH;
+  delete process.env.PI_METIS_GLOBAL_DB_PATH;
+  delete process.env.PI_METIS_SKILLS_DIR;
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -19,6 +21,8 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "metis-tools-"));
     tempDirs.push(dir);
     process.env.PI_METIS_DB_PATH = path.join(dir, "metis.sqlite");
+    process.env.PI_METIS_GLOBAL_DB_PATH = path.join(dir, "global.sqlite");
+    process.env.PI_METIS_SKILLS_DIR = path.join(dir, "skills");
 
     const tools = new Map<string, RegisteredTool<any>>();
     const handlers = new Map<string, Array<(e: any, c: any) => any>>();
@@ -43,6 +47,7 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
     expect(tools.has("metis_recall")).toBe(true);
     expect(tools.has("metis_forget")).toBe(true);
     expect(tools.has("metis_verify_rule")).toBe(true);
+    expect(tools.has("metis_skill_manage")).toBe(true);
 
     const rememberRes = await tools.get("metis_remember")!.execute(
       "call-1",
@@ -111,6 +116,45 @@ describe("central LLM tools (metis_remember, metis_recall, metis_forget)", () =>
       { cwd: dir }
     );
     expect(recallAfter.content[0].text).toContain("No matching rules");
+
+    // Global tier rule
+    const globalRes = await tools.get("metis_remember")!.execute(
+      "call-5",
+      {
+        content: "Prefer concise TypeScript responses",
+        tier: "global",
+        pinned: true,
+      },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(globalRes.content[0].text).toContain("global");
+
+    const recallGlobal = await tools.get("metis_recall")!.execute(
+      "call-6",
+      { query: "TypeScript" },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(recallGlobal.content[0].text).toContain("Prefer concise TypeScript responses");
+
+    // Skill management tool
+    const skillCreate = await tools.get("metis_skill_manage")!.execute(
+      "call-7",
+      {
+        action: "create",
+        name: "lint-check",
+        description: "Run project linter",
+        content: "Run npm run typecheck",
+        verify_cmd: "node -e 'process.exit(0)'",
+      },
+      undefined,
+      undefined,
+      { cwd: dir }
+    );
+    expect(skillCreate.content[0].text).toContain("Created skill 'lint-check'");
 
     // Clean shutdown
     for (const h of handlers.get("session_shutdown") ?? []) {

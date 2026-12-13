@@ -5,7 +5,15 @@ import { loadMetisConfig, type MetisConfig } from "./config.ts";
 import { maybeSpawnDistiller } from "./distiller.ts";
 import { getHeadSha, recallRules, refreshStaleness, selectRulesForTurn } from "./injector.ts";
 import { Observer } from "./observer.ts";
-import { defaultDbPath, defaultLockPath, MetisStore, resolveRepoRoot } from "./store.ts";
+import { SkillStore } from "./skills.ts";
+import {
+  defaultDbPath,
+  defaultGlobalDbPath,
+  defaultLockPath,
+  defaultSkillsDir,
+  MetisStore,
+  resolveRepoRoot,
+} from "./store.ts";
 import type { ExtensionAPI, ExtensionContext } from "./types.ts";
 
 function formatStatus(store: MetisStore, paused: boolean): string {
@@ -20,6 +28,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
   }
 
   let store: MetisStore | null = null;
+  let globalStore: MetisStore | null = null;
+  let skillStore: SkillStore | null = null;
   let observer: Observer | null = null;
   let config: MetisConfig | null = null;
   let repoRoot = process.cwd();
@@ -29,6 +39,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
 
   function ensureInitialized(ctx: ExtensionContext): {
     store: MetisStore;
+    globalStore: MetisStore;
+    skillStore: SkillStore;
     observer: Observer;
     config: MetisConfig;
   } {
@@ -40,10 +52,16 @@ export default function metisExtension(pi: ExtensionAPI): void {
     if (!store) {
       store = new MetisStore(defaultDbPath(cwd), config);
     }
+    if (!globalStore) {
+      globalStore = new MetisStore(defaultGlobalDbPath(), config);
+    }
+    if (!skillStore) {
+      skillStore = new SkillStore(defaultSkillsDir(cwd));
+    }
     if (!observer) {
       observer = new Observer(store, ctx.sessionId || randomUUID(), repoRoot, config);
     }
-    return { store, observer, config };
+    return { store, globalStore, skillStore, observer, config };
   }
 
   function updateStatusline(ctx: ExtensionContext): void {
@@ -53,9 +71,10 @@ export default function metisExtension(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => {
     try {
-      const { store: s, config: cfg } = ensureInitialized(ctx);
+      const { store: s, globalStore: gs, config: cfg } = ensureInitialized(ctx);
       refreshStaleness(s, repoRoot, cfg);
       s.maybeAutoPrune();
+      gs.maybeAutoPrune();
       updateStatusline(ctx);
     } catch {
       // Fail-soft
@@ -65,7 +84,8 @@ export default function metisExtension(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (event, ctx) => {
     if (paused) return;
     try {
-      const { store: s, observer: obs, config: cfg } = ensureInitialized(ctx);
+      const { store: s, globalStore: gs, skillStore: sk, observer: obs, config: cfg } =
+        ensureInitialized(ctx);
       const prompt = event.prompt ?? "";
       const includePolicy = !policyInjected;
       const { rules, formatted } = selectRulesForTurn(
@@ -74,10 +94,23 @@ export default function metisExtension(pi: ExtensionAPI): void {
         obs.getActiveFiles(),
         injectedInSession,
         cfg,
-        includePolicy
+        includePolicy,
+        gs
       );
-      if (includePolicy) policyInjected = true;
-      if (!formatted) return;
+
+      let fullContent = formatted ?? "";
+      if (includePolicy) {
+        policyInjected = true;
+        const skills = sk.listSkills().slice(0, 8);
+        if (skills.length > 0) {
+          const skillList = skills
+            .map((item) => `- ${item.name}: ${item.description}`)
+            .join("\n");
+          const skillBlock = `<metis_skills>\nUse metis_skill_manage(action="read", name="...") to load a procedure:\n${skillList}\n</metis_skills>`;
+          fullContent = fullContent ? `${fullContent}\n\n${skillBlock}` : skillBlock;
+        }
+      }
+      if (!fullContent) return;
 
       if (rules.length > 0) {
         obs.recordInjectedRules(rules.map((r) => r.id));
@@ -85,7 +118,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
       return {
         message: {
           customType: "metis-rules",
-          content: formatted,
+          content: fullContent,
           display: false,
         },
       };
@@ -133,6 +166,10 @@ export default function metisExtension(pi: ExtensionAPI): void {
         store = null;
         observer = null;
       }
+      if (globalStore) {
+        globalStore.close();
+        globalStore = null;
+      }
     } catch {
       // Fail-soft
     }
@@ -143,12 +180,13 @@ export default function metisExtension(pi: ExtensionAPI): void {
     scope_glob?: string;
     watched_files?: string[];
     pinned?: boolean;
+    tier?: "project" | "global";
     replace_id?: string;
   }>({
     name: "metis_remember",
     label: "Remember Rule",
     description:
-      "Save or refine a concise, reusable codebase rule, convention, or user preference into Metis memory (automatically secret-scanned and git-anchored).",
+      "Save or refine a concise, reusable codebase rule, convention, or cross-project user preference into Metis memory (automatically secret-scanned and git-anchored).",
     parameters: Type.Object({
       content: Type.String({ description: "Concise actionable rule (max 240 chars)" }),
       scope_glob: Type.Optional(
@@ -160,21 +198,36 @@ export default function metisExtension(pi: ExtensionAPI): void {
       pinned: Type.Optional(
         Type.Boolean({ description: "True for standing user preferences/rules that should always be prioritized" })
       ),
+      tier: Type.Optional(
+        Type.Union([Type.Literal("project"), Type.Literal("global")], {
+          description: "Store in 'project' (default) or 'global' (cross-project user preferences)",
+        })
+      ),
       replace_id: Type.Optional(
         Type.String({ description: "Optional existing rule ID (or 8-char prefix) to update in place while preserving confidence history" })
       ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { store: s } = ensureInitialized(ctx);
-      const headSha = getHeadSha(repoRoot);
+      const { store: s, globalStore: gs } = ensureInitialized(ctx);
+      const isGlobal = params.tier === "global";
+      const target = isGlobal ? gs : s;
+      const headSha = isGlobal ? "none" : getHeadSha(repoRoot);
       if (params.replace_id) {
-        const updated = s.updateRule(params.replace_id, {
-          content: params.content,
-          scope_glob: params.scope_glob,
-          watched_files: params.watched_files,
-          pinned: params.pinned,
-          git_sha: headSha,
-        });
+        const updated =
+          s.updateRule(params.replace_id, {
+            content: params.content,
+            scope_glob: params.scope_glob,
+            watched_files: params.watched_files,
+            pinned: params.pinned,
+            git_sha: getHeadSha(repoRoot),
+          }) ??
+          gs.updateRule(params.replace_id, {
+            content: params.content,
+            scope_glob: params.scope_glob,
+            watched_files: params.watched_files,
+            pinned: params.pinned,
+            git_sha: "none",
+          });
         if (!updated) {
           return {
             content: [{ type: "text", text: `Rule not found to replace: ${params.replace_id}` }],
@@ -190,11 +243,11 @@ export default function metisExtension(pi: ExtensionAPI): void {
           ],
         };
       }
-      const rule = s.insertRule({
+      const rule = target.insertRule({
         content: params.content,
         scope_glob: params.scope_glob ?? "*",
         git_sha: headSha,
-        watched_files: params.watched_files ?? [],
+        watched_files: isGlobal ? [] : (params.watched_files ?? []),
         pinned: Boolean(params.pinned),
         confidence: params.pinned ? 0.85 : undefined,
       });
@@ -203,7 +256,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
         content: [
           {
             type: "text",
-            text: `Saved rule [${rule.id.slice(0, 8)}] (${rule.scope_glob}${rule.pinned ? ", pinned" : ""}): ${rule.content}`,
+            text: `Saved rule [${rule.id.slice(0, 8)}] (${isGlobal ? "global, " : ""}${rule.scope_glob}${rule.pinned ? ", pinned" : ""}): ${rule.content}`,
           },
         ],
       };
@@ -218,15 +271,22 @@ export default function metisExtension(pi: ExtensionAPI): void {
     name: "metis_recall",
     label: "Recall Rules",
     description:
-      "Search learned rules and conventions in Metis memory by keyword or file scope.",
+      "Search learned rules and conventions in Metis memory (project + global) by keyword or file scope.",
     parameters: Type.Object({
       query: Type.Optional(Type.String({ description: "Keywords to search via FTS5" })),
       scope: Type.Optional(Type.String({ description: "Relative file path to match scope globs against" })),
       include_stale: Type.Optional(Type.Boolean({ description: "Include stale rules needing verification" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { store: s } = ensureInitialized(ctx);
-      const hits = recallRules(s, params.query, params.scope, Boolean(params.include_stale));
+      const { store: s, globalStore: gs } = ensureInitialized(ctx);
+      const hits = recallRules(
+        s,
+        params.query,
+        params.scope,
+        Boolean(params.include_stale),
+        10,
+        gs
+      );
       if (hits.length === 0) {
         return { content: [{ type: "text", text: "No matching rules found in Metis memory." }] };
       }
@@ -243,20 +303,154 @@ export default function metisExtension(pi: ExtensionAPI): void {
   pi.registerTool<{ id: string }>({
     name: "metis_forget",
     label: "Forget Rule",
-    description: "Archive an outdated or incorrect rule from Metis memory.",
+    description: "Archive an outdated or incorrect rule from Metis memory (project or global).",
     parameters: Type.Object({
       id: Type.String({ description: "Rule ID (full UUID or 8-char prefix)" }),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const { store: s } = ensureInitialized(ctx);
-      const match = s.listAllRules().find((r) => r.id === params.id || r.id.startsWith(params.id));
-      if (!match) {
-        return { content: [{ type: "text", text: `Rule not found: ${params.id}` }] };
+      const { store: s, globalStore: gs } = ensureInitialized(ctx);
+      const projectMatch = s
+        .listAllRules()
+        .find((r) => r.id === params.id || r.id.startsWith(params.id));
+      if (projectMatch) {
+        s.reanchorRule(projectMatch.id, getHeadSha(repoRoot), false);
+        updateStatusline(ctx);
+        return {
+          content: [{ type: "text", text: `Archived rule [${projectMatch.id.slice(0, 8)}].` }],
+        };
       }
-      s.reanchorRule(match.id, getHeadSha(repoRoot), false);
-      updateStatusline(ctx);
+      const globalMatch = gs
+        .listAllRules()
+        .find((r) => r.id === params.id || r.id.startsWith(params.id));
+      if (globalMatch) {
+        gs.reanchorRule(globalMatch.id, "none", false);
+        return {
+          content: [{ type: "text", text: `Archived global rule [${globalMatch.id.slice(0, 8)}].` }],
+        };
+      }
+      return { content: [{ type: "text", text: `Rule not found: ${params.id}` }] };
+    },
+  });
+
+  pi.registerTool<{
+    action: "create" | "patch" | "read" | "list" | "verify" | "delete";
+    name?: string;
+    description?: string;
+    content?: string;
+    verify_cmd?: string;
+    old_text?: string;
+    new_text?: string;
+  }>({
+    name: "metis_skill_manage",
+    label: "Manage Metis Skills",
+    description:
+      "Create, patch, read, list, verify (with verify_cmd), or delete reusable procedural SKILL.md workflows stored under ~/.pi/metis/skills/.",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("create"),
+        Type.Literal("patch"),
+        Type.Literal("read"),
+        Type.Literal("list"),
+        Type.Literal("verify"),
+        Type.Literal("delete"),
+      ]),
+      name: Type.Optional(Type.String({ description: "Skill name/slug (required except for 'list')" })),
+      description: Type.Optional(Type.String({ description: "Short description (for 'create')" })),
+      content: Type.Optional(Type.String({ description: "Markdown procedure steps/pitfalls (for 'create')" })),
+      verify_cmd: Type.Optional(Type.String({ description: "Optional shell command to verify the skill" })),
+      old_text: Type.Optional(Type.String({ description: "Target text to replace (for 'patch')" })),
+      new_text: Type.Optional(Type.String({ description: "Replacement or appended text (for 'patch')" })),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const { skillStore: sk } = ensureInitialized(ctx);
+
+      if (params.action === "list") {
+        const list = sk.listSkills();
+        if (list.length === 0) {
+          return { content: [{ type: "text", text: "No Metis skills stored yet." }] };
+        }
+        const text = list
+          .map(
+            (item) =>
+              `- ${item.name} (conf=${item.confidence.toFixed(2)}${item.verify_cmd ? `, verify="${item.verify_cmd}"` : ""}): ${item.description}`
+          )
+          .join("\n");
+        return { content: [{ type: "text", text }] };
+      }
+
+      if (!params.name) {
+        return { content: [{ type: "text", text: "Skill 'name' is required for this action." }] };
+      }
+
+      if (params.action === "read") {
+        const skill = sk.getSkill(params.name);
+        if (!skill) {
+          return { content: [{ type: "text", text: `Skill not found: ${params.name}` }] };
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: `# ${skill.name} (conf=${skill.confidence.toFixed(2)})\n${skill.description}\n\n${skill.body}`,
+            },
+          ],
+        };
+      }
+
+      if (params.action === "create") {
+        const created = sk.createSkill({
+          name: params.name,
+          description: params.description ?? "",
+          content: params.content ?? "",
+          verify_cmd: params.verify_cmd ?? null,
+          git_sha: getHeadSha(repoRoot),
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Created skill '${created.name}' at ${created.filePath}`,
+            },
+          ],
+        };
+      }
+
+      if (params.action === "patch") {
+        const patched = sk.patchSkill(
+          params.name,
+          params.old_text ?? "",
+          params.new_text ?? "",
+          getHeadSha(repoRoot)
+        );
+        if (!patched) {
+          return { content: [{ type: "text", text: `Skill not found: ${params.name}` }] };
+        }
+        return { content: [{ type: "text", text: `Patched skill '${patched.name}'.` }] };
+      }
+
+      if (params.action === "verify") {
+        const res = sk.verifySkill(params.name, repoRoot);
+        if (!res.skill) {
+          return { content: [{ type: "text", text: res.output }] };
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Skill '${res.skill.name}' verification ${res.passed ? "PASSED" : "FAILED"} (conf=${res.skill.confidence.toFixed(2)}).\n${res.output}`,
+            },
+          ],
+        };
+      }
+
+      const deleted = sk.deleteSkill(params.name);
       return {
-        content: [{ type: "text", text: `Archived rule [${match.id.slice(0, 8)}].` }],
+        content: [
+          {
+            type: "text",
+            text: deleted ? `Deleted skill '${params.name}'.` : `Skill not found: ${params.name}`,
+          },
+        ],
       };
     },
   });
@@ -294,10 +488,13 @@ export default function metisExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("metis", {
-    description: "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | export)",
+    description:
+      "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | export | skills | apply-skill <name>)",
     handler: (args, ctx) => {
-      const sub = (args || "status").trim().toLowerCase();
-      const { store: s, config: cfg } = ensureInitialized(ctx);
+      const rawArgs = (args || "status").trim();
+      const [subRaw, ...rest] = rawArgs.split(/\s+/);
+      const sub = subRaw.toLowerCase();
+      const { store: s, skillStore: sk, config: cfg } = ensureInitialized(ctx);
 
       if (sub === "pause") {
         paused = true;
@@ -342,6 +539,30 @@ export default function metisExtension(pi: ExtensionAPI): void {
         const outPath = s.dbPath.replace(/\.sqlite$/, ".MEMORY.md");
         fs.writeFileSync(outPath, s.exportMarkdown(), "utf-8");
         ctx.ui?.notify?.(`Exported Metis memory snapshot to ${outPath}`, "info");
+        return;
+      }
+
+      if (sub === "skills") {
+        const list = sk.listSkills();
+        const msg =
+          list.length === 0
+            ? "No Metis skills stored yet."
+            : list
+                .map(
+                  (item) =>
+                    `• ${item.name} (conf=${item.confidence.toFixed(2)}): ${item.description}`
+                )
+                .join("\n");
+        ctx.ui?.notify?.(msg, "info");
+        return;
+      }
+
+      if (sub === "apply-skill" && rest[0]) {
+        const dest = sk.exportSkillToProject(rest[0], repoRoot);
+        ctx.ui?.notify?.(
+          dest ? `Exported skill to ${dest}` : `Skill not found: ${rest[0]}`,
+          "info"
+        );
         return;
       }
 
