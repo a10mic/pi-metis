@@ -53,8 +53,8 @@ function isLikelySecretToken(token: string): boolean {
     return false;
   }
   const hasLetter = /[A-Za-z]/.test(token);
-  const hasDigit = /[0-9]/.test(token);
-  if (!hasLetter || !hasDigit) return false;
+  const digitCount = (token.match(/[0-9]/g) ?? []).length;
+  if (!hasLetter || digitCount < 3) return false;
   return shannonEntropy(token) >= 4.5;
 }
 

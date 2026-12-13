@@ -42,7 +42,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
   let observer: Observer | null = null;
   let config: MetisConfig | null = null;
   let repoRoot = process.cwd();
-  let paused = false;
+  let paused = process.env.PI_METIS_READONLY === "1";
   let policyInjected = false;
   let lastModel: { provider?: string; id?: string } | undefined;
   let lastMessages: unknown[] | undefined;
