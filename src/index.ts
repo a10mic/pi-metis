@@ -2,7 +2,7 @@ import { Type } from "@sinclair/typebox";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { loadMetisConfig, saveGlobalDistillerModel, type MetisConfig } from "./config.ts";
-import { maybeSpawnDistiller } from "./distiller.ts";
+import { maybeSpawnConsolidator, maybeSpawnDistiller } from "./distiller.ts";
 import {
   getHeadSha,
   hashWatchedFiles,
@@ -581,7 +581,7 @@ export default function metisExtension(pi: ExtensionAPI): void {
 
   pi.registerCommand("metis", {
     description:
-      "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | export | skills | apply-skill <name> | model [auto|provider model])",
+      "Inspect and manage pi-metis memory (status | pause | resume | prune | distill | consolidate | export | skills | apply-skill <name> | model [auto|provider model])",
     handler: async (args, ctx) => {
       const rawArgs = (args || "status").trim();
       const [subRaw, ...rest] = rawArgs.split(/\s+/);
@@ -623,6 +623,24 @@ export default function metisExtension(pi: ExtensionAPI): void {
         );
         ctx.ui?.notify?.(
           spawned ? "Background distillation started." : "No pending episodes or distiller already running.",
+          "info"
+        );
+        return;
+      }
+
+      if (sub === "consolidate") {
+        const spawned = maybeSpawnConsolidator(
+          s,
+          s.dbPath,
+          repoRoot,
+          defaultLockPath(repoRoot),
+          cfg,
+          ctx.model ?? lastModel
+        );
+        ctx.ui?.notify?.(
+          spawned
+            ? "Background semantic consolidation started."
+            : "Need at least 2 active rules or worker already running.",
           "info"
         );
         return;

@@ -265,7 +265,7 @@ export function maybeSpawnDistiller(
   if (isLockActive(lockPath, Date.now(), config.distiller.lockTtlMs)) return false;
 
   const workerPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "distiller-worker.ts");
-  const args = [workerPath, "--db", dbPath, "--cwd", cwd, "--lock", lockPath];
+  const args = [workerPath, "--mode", "distill", "--db", dbPath, "--cwd", cwd, "--lock", lockPath];
   if (runtimeModel?.provider) args.push("--provider", runtimeModel.provider);
   if (runtimeModel?.id) args.push("--model", runtimeModel.id);
 
@@ -282,6 +282,146 @@ export function maybeSpawnDistiller(
       },
     }
   );
+  child.unref();
+  return true;
+}
+
+export interface ConsolidationOp {
+  merge_ids: string[];
+  merged_content: string;
+  scope_glob: string;
+  reason?: string;
+}
+
+export function buildConsolidationPrompt(rules: Rule[]): string {
+  const serialized = rules.slice(0, 60).map((r) => ({
+    id: r.id.slice(0, 8),
+    scope_glob: r.scope_glob,
+    confidence: r.confidence,
+    content: r.content,
+  }));
+
+  return [
+    "You are a concise engineering memory consolidator.",
+    "Identify ONLY clearly redundant or semantically duplicate rules in the same scope and merge them.",
+    "Do NOT merge distinct rules. Respond ONLY with a JSON array of objects (or [] if nothing to merge):",
+    '[{"merge_ids":["<id1>","<id2>"],"merged_content":"<max 200 chars>","scope_glob":"<glob>","reason":"<brief reason>"}]',
+    "",
+    "Active Rules:",
+    JSON.stringify(serialized, null, 2),
+  ].join("\n");
+}
+
+export function parseConsolidationOutput(rawOutput: string): ConsolidationOp[] {
+  const trimmed = rawOutput.trim();
+  if (!trimmed) return [];
+
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenceMatch ? fenceMatch[1] : trimmed).trim();
+
+  const arrayStart = candidate.indexOf("[");
+  const arrayEnd = candidate.lastIndexOf("]");
+  if (arrayStart === -1 || arrayEnd <= arrayStart) return [];
+
+  const parsed = JSON.parse(candidate.slice(arrayStart, arrayEnd + 1));
+  if (!Array.isArray(parsed)) return [];
+
+  const ops: ConsolidationOp[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") continue;
+    if (
+      Array.isArray(item.merge_ids) &&
+      item.merge_ids.length >= 2 &&
+      typeof item.merged_content === "string" &&
+      item.merged_content.trim().length > 0
+    ) {
+      ops.push({
+        merge_ids: item.merge_ids.filter((x: unknown): x is string => typeof x === "string"),
+        merged_content: item.merged_content.trim(),
+        scope_glob:
+          typeof item.scope_glob === "string" && item.scope_glob.trim()
+            ? item.scope_glob.trim()
+            : "*",
+        reason: typeof item.reason === "string" ? item.reason : undefined,
+      });
+    }
+  }
+  return ops;
+}
+
+export function applyConsolidationOps(
+  store: MetisStore,
+  ops: ConsolidationOp[],
+  gitSha: string
+): number {
+  let mergedCount = 0;
+  const active = store.listActiveRules(0);
+
+  for (const op of ops) {
+    const matched = op.merge_ids
+      .map((prefix) => active.find((r) => r.id === prefix || r.id.startsWith(prefix)))
+      .filter((r): r is Rule => Boolean(r));
+    if (matched.length < 2) continue;
+
+    matched.sort((a, b) => b.confidence - a.confidence);
+    const keeper = matched[0];
+    store.updateRule(keeper.id, {
+      content: op.merged_content,
+      scope_glob: op.scope_glob,
+      git_sha: gitSha,
+      reason: op.reason ?? "consolidated",
+    });
+
+    for (let i = 1; i < matched.length; i += 1) {
+      store.reanchorRule(
+        matched[i].id,
+        gitSha,
+        false,
+        Date.now(),
+        `consolidated into ${keeper.id.slice(0, 8)}`
+      );
+    }
+    mergedCount += 1;
+  }
+
+  return mergedCount;
+}
+
+export function maybeSpawnConsolidator(
+  store: MetisStore,
+  dbPath: string,
+  cwd: string,
+  lockPath = defaultLockPath(cwd),
+  config: MetisConfig = DEFAULT_CONFIG,
+  runtimeModel?: { provider?: string; id?: string }
+): boolean {
+  if (store.listActiveRules(0).length < 2) return false;
+  if (isLockActive(lockPath, Date.now(), config.distiller.lockTtlMs)) return false;
+
+  const workerPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "distiller-worker.ts");
+  const args = [
+    workerPath,
+    "--mode",
+    "consolidate",
+    "--db",
+    dbPath,
+    "--cwd",
+    cwd,
+    "--lock",
+    lockPath,
+  ];
+  if (runtimeModel?.provider) args.push("--provider", runtimeModel.provider);
+  if (runtimeModel?.id) args.push("--model", runtimeModel.id);
+
+  const child = spawn(process.execPath, args, {
+    cwd,
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      PI_METIS_DISABLED: "1",
+    },
+  });
   child.unref();
   return true;
 }

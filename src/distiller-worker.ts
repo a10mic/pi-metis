@@ -5,8 +5,11 @@ import path from "node:path";
 import { loadMetisConfig } from "./config.ts";
 import {
   acquireLock,
+  applyConsolidationOps,
   applyDistillationActions,
+  buildConsolidationPrompt,
   buildDistillationPrompt,
+  parseConsolidationOutput,
   parseDistillationOutput,
   releaseLock,
 } from "./distiller.ts";
@@ -15,12 +18,14 @@ import { SkillStore } from "./skills.ts";
 import { defaultSkillsDir, MetisStore } from "./store.ts";
 
 function parseArgs(argv: string[]): {
+  mode: "distill" | "consolidate";
   dbPath: string;
   cwd: string;
   lockPath: string;
   runtimeProvider?: string;
   runtimeModel?: string;
 } {
+  let mode: "distill" | "consolidate" = "distill";
   let dbPath = "";
   let cwd = process.cwd();
   let lockPath = "";
@@ -28,7 +33,12 @@ function parseArgs(argv: string[]): {
   let runtimeModel: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--db" && argv[i + 1]) dbPath = argv[++i];
+    if (argv[i] === "--mode" && argv[i + 1] === "consolidate") {
+      mode = "consolidate";
+      i += 1;
+    } else if (argv[i] === "--mode" && argv[i + 1]) {
+      i += 1;
+    } else if (argv[i] === "--db" && argv[i + 1]) dbPath = argv[++i];
     else if (argv[i] === "--cwd" && argv[i + 1]) cwd = argv[++i];
     else if (argv[i] === "--lock" && argv[i + 1]) lockPath = argv[++i];
     else if (argv[i] === "--provider" && argv[i + 1]) runtimeProvider = argv[++i];
@@ -38,7 +48,7 @@ function parseArgs(argv: string[]): {
   if (!dbPath || !lockPath) {
     throw new Error("Missing required --db or --lock arguments");
   }
-  return { dbPath, cwd, lockPath, runtimeProvider, runtimeModel };
+  return { mode, dbPath, cwd, lockPath, runtimeProvider, runtimeModel };
 }
 
 function resolvePiBin(configured: string | null): string {
@@ -54,7 +64,9 @@ function resolvePiBin(configured: string | null): string {
 }
 
 function main(): void {
-  const { dbPath, cwd, lockPath, runtimeProvider, runtimeModel } = parseArgs(process.argv.slice(2));
+  const { mode, dbPath, cwd, lockPath, runtimeProvider, runtimeModel } = parseArgs(
+    process.argv.slice(2)
+  );
   const config = loadMetisConfig(cwd);
   if (!acquireLock(lockPath, Date.now(), config.distiller.lockTtlMs)) {
     return;
@@ -62,15 +74,6 @@ function main(): void {
 
   const store = new MetisStore(dbPath, config);
   try {
-    const episodes = store.listPendingEpisodes(config.distiller.batchLimit);
-    if (episodes.length === 0) {
-      return;
-    }
-
-    const skillStore = new SkillStore(defaultSkillsDir(cwd));
-    const existingRules = store.listActiveRules(0);
-    const existingSkills = skillStore.listSkills();
-    const prompt = buildDistillationPrompt(episodes, existingRules, existingSkills);
     const effectiveProvider = config.distiller.provider ?? runtimeProvider;
     const effectiveModel = config.distiller.model ?? runtimeModel;
     const piArgs = ["--no-session"];
@@ -80,9 +83,35 @@ function main(): void {
     if (effectiveModel) {
       piArgs.push("--model", effectiveModel);
     }
+    const piBin = resolvePiBin(config.distiller.piBin);
+
+    if (mode === "consolidate") {
+      const activeRules = store.listActiveRules(0);
+      if (activeRules.length < 2) return;
+      const prompt = buildConsolidationPrompt(activeRules);
+      const stdout = execFileSync(piBin, [...piArgs, "-p", prompt], {
+        cwd,
+        encoding: "utf-8",
+        timeout: config.distiller.timeoutMs,
+        env: { ...process.env, PI_METIS_DISABLED: "1" },
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const ops = parseConsolidationOutput(stdout);
+      applyConsolidationOps(store, ops, getHeadSha(cwd));
+      return;
+    }
+
+    const episodes = store.listPendingEpisodes(config.distiller.batchLimit);
+    if (episodes.length === 0) {
+      return;
+    }
+
+    const skillStore = new SkillStore(defaultSkillsDir(cwd));
+    const existingRules = store.listActiveRules(0);
+    const existingSkills = skillStore.listSkills();
+    const prompt = buildDistillationPrompt(episodes, existingRules, existingSkills);
     piArgs.push("-p", prompt);
 
-    const piBin = resolvePiBin(config.distiller.piBin);
     const stdout = execFileSync(piBin, piArgs, {
       cwd,
       encoding: "utf-8",

@@ -4,7 +4,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   acquireLock,
+  applyConsolidationOps,
   applyDistillationActions,
+  parseConsolidationOutput,
   parseDistillationOutput,
   releaseLock,
 } from "../src/distiller.ts";
@@ -116,6 +118,44 @@ describe("distiller & guards", () => {
     const updated = skillStore.getSkill("release-check");
     expect(updated?.body).toContain("1. Run npm run typecheck");
     expect(updated?.body).toContain("3. Verify git status is clean");
+    store.close();
+  });
+
+  it("parses and applies semantic consolidation ops", () => {
+    const store = new MetisStore(":memory:");
+    const r1 = store.insertRule({
+      content: "Use vitest before committing",
+      scope_glob: "src/**",
+      git_sha: "sha1",
+      confidence: 0.7,
+    });
+    const r2 = store.insertRule({
+      content: "Run npm test prior to git commit",
+      scope_glob: "src/**",
+      git_sha: "sha1",
+      confidence: 0.5,
+    });
+
+    const raw = JSON.stringify([
+      {
+        merge_ids: [r1.id.slice(0, 8), r2.id.slice(0, 8)],
+        merged_content: "Always run npm test (vitest) before committing",
+        scope_glob: "src/**",
+        reason: "semantically duplicate test rules",
+      },
+    ]);
+
+    const ops = parseConsolidationOutput(raw);
+    expect(ops).toHaveLength(1);
+    expect(applyConsolidationOps(store, ops, "sha2")).toBe(1);
+
+    const active = store.listActiveRules(0);
+    expect(active).toHaveLength(1);
+    expect(active[0].content).toBe("Always run npm test (vitest) before committing");
+
+    const archivedR2 = store.getRuleById(r2.id);
+    expect(archivedR2?.status).toBe("archived");
+    expect(archivedR2?.archive_reason).toContain("consolidated into");
     store.close();
   });
 });
