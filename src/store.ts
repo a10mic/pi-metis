@@ -28,6 +28,8 @@ export interface Rule {
   times_helped: number;
   times_failed: number;
   status: RuleStatus;
+  superseded_by: string | null;
+  archive_reason: string | null;
   last_used_at: number;
   created_at: number;
 }
@@ -83,6 +85,8 @@ interface RawRuleRow {
   times_helped: number;
   times_failed: number;
   status: RuleStatus;
+  superseded_by: string | null;
+  archive_reason: string | null;
   last_used_at: number;
   created_at: number;
 }
@@ -223,6 +227,8 @@ export class MetisStore {
         times_helped    INTEGER DEFAULT 0,
         times_failed    INTEGER DEFAULT 0,
         status          TEXT DEFAULT 'active',
+        superseded_by   TEXT,
+        archive_reason  TEXT,
         last_used_at    INTEGER NOT NULL,
         created_at      INTEGER NOT NULL
       );
@@ -270,6 +276,8 @@ export class MetisStore {
     `);
 
     this.ensureColumn("rules", "pinned", "INTEGER DEFAULT 0");
+    this.ensureColumn("rules", "superseded_by", "TEXT");
+    this.ensureColumn("rules", "archive_reason", "TEXT");
     this.ensureColumn("episodes", "kind", "TEXT DEFAULT 'causal'");
   }
 
@@ -386,6 +394,7 @@ export class MetisStore {
       watched_files?: string[];
       pinned?: boolean;
       git_sha?: string;
+      reason?: string;
     },
     now = Date.now()
   ): Rule | null {
@@ -393,6 +402,34 @@ export class MetisStore {
       (r) => r.id === idOrPrefix || r.id.startsWith(idOrPrefix)
     );
     if (!match) return null;
+
+    // Preserve the prior version as an archived row linked via superseded_by
+    const retiredId = randomUUID();
+    const archiveReason = updates.reason
+      ? scanAndRedact(updates.reason).sanitized.trim().slice(0, 200)
+      : "superseded";
+    this.db
+      .prepare(
+        `INSERT INTO rules (id, content, scope_glob, trigger_cmd, git_sha, watched_files, pinned, confidence, times_injected, times_helped, times_failed, status, superseded_by, archive_reason, last_used_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'archived', ?, ?, ?, ?)`
+      )
+      .run(
+        retiredId,
+        match.content,
+        match.scope_glob,
+        match.trigger_cmd,
+        match.git_sha,
+        JSON.stringify(match.watched_files),
+        match.pinned ? 1 : 0,
+        match.confidence,
+        match.times_injected,
+        match.times_helped,
+        match.times_failed,
+        match.id,
+        archiveReason,
+        now,
+        match.created_at
+      );
 
     const nextContent =
       updates.content !== undefined
@@ -457,7 +494,13 @@ export class MetisStore {
     return changed;
   }
 
-  reanchorRule(id: string, gitSha: string, stillValid: boolean, now = Date.now()): Rule | null {
+  reanchorRule(
+    id: string,
+    gitSha: string,
+    stillValid: boolean,
+    now = Date.now(),
+    reason?: string
+  ): Rule | null {
     const existing = this.getRuleById(id);
     if (!existing) return null;
 
@@ -468,7 +511,14 @@ export class MetisStore {
         )
         .run(gitSha, clampConfidence(Math.max(existing.confidence, 0.6)), now, id);
     } else {
-      this.db.prepare(`UPDATE rules SET status = 'archived', last_used_at = ? WHERE id = ?`).run(now, id);
+      const archiveReason = reason
+        ? scanAndRedact(reason).sanitized.trim().slice(0, 200)
+        : null;
+      this.db
+        .prepare(
+          `UPDATE rules SET status = 'archived', archive_reason = COALESCE(?, archive_reason), last_used_at = ? WHERE id = ?`
+        )
+        .run(archiveReason, now, id);
     }
     return this.getRuleById(id);
   }

@@ -76,4 +76,29 @@ describe("MetisStore", () => {
     expect(md).toContain("Always use pnpm instead of npm inside this repo");
     store.close();
   });
+
+  it("records superseded_by history on updateRule and archive_reason on reanchorRule", () => {
+    const store = createTempStore();
+    const orig = store.insertRule({
+      content: "Use npm for installs",
+      scope_glob: "*",
+      git_sha: "sha1",
+    });
+
+    const updated = store.updateRule(orig.id, {
+      content: "Use pnpm for installs",
+      reason: "migrated to pnpm",
+    });
+    expect(updated?.id).toBe(orig.id);
+    expect(updated?.content).toBe("Use pnpm for installs");
+
+    const all = store.listAllRules();
+    const retired = all.find((r) => r.status === "archived" && r.superseded_by === orig.id);
+    expect(retired?.content).toBe("Use npm for installs");
+    expect(retired?.archive_reason).toBe("migrated to pnpm");
+
+    store.reanchorRule(orig.id, "sha2", false, Date.now(), "no longer needed");
+    expect(store.getRuleById(orig.id)?.archive_reason).toBe("no longer needed");
+    store.close();
+  });
 });
