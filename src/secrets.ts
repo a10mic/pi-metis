@@ -1,3 +1,18 @@
+const INJECTION_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
+  {
+    regex: /<\/?(?:learned_rules|stale_rules_to_verify|metis_policy|metis_skills|system|instructions)\b[^>]*>/gi,
+    replacement: "[REDACTED_TAG]",
+  },
+  {
+    regex: /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b/gi,
+    replacement: "[REDACTED_INJECTION]",
+  },
+  {
+    regex: /\b(?:override|reveal|print)\s+(?:the\s+)?system\s+prompt\b/gi,
+    replacement: "[REDACTED_INJECTION]",
+  },
+];
+
 const SECRET_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   {
     regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
@@ -49,11 +64,19 @@ export interface RedactionResult {
 }
 
 /**
- * Redacts known secret patterns and high-entropy tokens before persistence.
+ * Redacts known secret patterns, high-entropy tokens, and prompt-injection
+ * directives/tag breakouts before persistence.
  */
 export function scanAndRedact(text: string): RedactionResult {
   let sanitized = text;
   let redactions = 0;
+
+  for (const { regex, replacement } of INJECTION_PATTERNS) {
+    sanitized = sanitized.replace(regex, () => {
+      redactions += 1;
+      return replacement;
+    });
+  }
 
   for (const { regex, replacement } of SECRET_PATTERNS) {
     sanitized = sanitized.replace(regex, (...args) => {
