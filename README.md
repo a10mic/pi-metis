@@ -28,16 +28,18 @@ Instead of appending unbounded markdown reflections, `pi-metis` treats learned r
 
 ## Usage
 
-Test locally with Pi:
+Install from npm:
 
 ```bash
-pi -e /path/to/pi-metis
+pi install npm:pi-metis
 ```
 
-Or install as a Pi package:
+Or install/test from a local clone:
 
 ```bash
 pi install /path/to/pi-metis
+# or load without installing:
+pi -e /path/to/pi-metis
 ```
 
 ### Slash Commands
