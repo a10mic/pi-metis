@@ -1,8 +1,30 @@
 {
   "name": "pi-metis",
   "version": "0.1.0",
-  "description": "Closed-loop, git-anchored, decay-aware self-improving memory extension for Pi",
+  "description": "Closed-loop, git-anchored, decay-aware self-improving memory and skill extension for Pi",
+  "license": "MIT",
   "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "memory",
+    "skills",
+    "self-improving"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/a10mic/pi-metis.git"
+  },
+  "homepage": "https://github.com/a10mic/pi-metis#readme",
+  "bugs": {
+    "url": "https://github.com/a10mic/pi-metis/issues"
+  },
+  "files": [
+    "src/",
+    "skills/",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },
