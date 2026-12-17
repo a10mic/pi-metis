@@ -245,7 +245,7 @@ export function buildFtsQuery(prompt: string): string | null {
 }
 
 export const METIS_POLICY_HINT =
-  "<metis_policy>\nUse metis_remember to save user preferences or non-obvious repo conventions, metis_recall to search past rules, metis_verify_rule to confirm or archive stale rules, and metis_skill_manage to save reusable multi-step workflows.\n</metis_policy>";
+  "<metis_policy>\nUse metis_remember to save user preferences or non-obvious repo conventions, metis_recall to search past rules, and metis_verify_rule to confirm or archive stale rules. Only when you complete a genuinely reusable multi-step workflow or pipeline (not routine feature edits), briefly offer to save it with metis_skill_manage.\n</metis_policy>";
 
 export interface SelectionResult {
   rules: Rule[];
